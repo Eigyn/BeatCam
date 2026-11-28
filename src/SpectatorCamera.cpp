@@ -219,7 +219,7 @@ namespace BeatCam {
             spectator->Render();
             s.renderCpuMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             s.renders++;
-            if (s.recording) RenderBridge::QueueFrame(s.recording, s.texture, s.recording->ElapsedNs());
+            if (s.recording) RenderBridge::QueueFrame(s.recording, s.texture, s.recording->VideoFramePtsNs());
         });
     }
 

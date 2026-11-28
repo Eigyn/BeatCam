@@ -38,7 +38,11 @@ namespace BeatCam {
         int Width() const { return settings.width; }
         int Height() const { return settings.height; }
         std::string const& Path() const { return settings.path; }
-        // Nanoseconds of recorded time since Start (paused time excluded).
+        // Main thread, once per submitted frame: its timestamp in ns. The first call starts
+        // the clock, so video and audio both begin at zero; players ignore any start offset
+        // between tracks (MediaMuxer writes no edit list).
+        int64_t VideoFramePtsNs();
+        // Nanoseconds of recorded time since the first frame (paused time excluded).
         int64_t ElapsedNs();
         // Main thread. While paused, audio is dropped and the clock stands still, so the
         // file continues seamlessly on resume. The caller stops submitting frames.
@@ -78,6 +82,7 @@ namespace BeatCam {
         RecordingSettings settings{};
         std::mutex clockMutex;
         MediaClock clock;  // guarded by clockMutex
+        std::atomic<bool> clockStarted = false;
         int fd = -1;
         AMediaMuxer* muxer = nullptr;
         AMediaCodec* video = nullptr;

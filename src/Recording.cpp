@@ -99,7 +99,6 @@ namespace BeatCam {
             if (!r->audio) WARNING("Recording without audio: no AAC encoder");
         }
         r->acceptAudio = r->audio != nullptr;
-        r->clock.Start(MonotonicNs());
 
         std::thread([r] { r->Run(); }).detach();
         INFO("Recording {}x{}@{} {} kbps, audio {}, to {}", s.width, s.height, s.fps, s.bitrate / 1000,
@@ -122,21 +121,33 @@ namespace BeatCam {
         }
     }
 
+    int64_t Recording::VideoFramePtsNs() {
+        std::lock_guard lock(clockMutex);
+        int64_t const now = MonotonicNs();
+        if (!clockStarted) {
+            clock.Start(now);
+            clockStarted = true;
+        }
+        return clock.Elapsed(now);
+    }
+
     int64_t Recording::ElapsedNs() {
         std::lock_guard lock(clockMutex);
-        return clock.Elapsed(MonotonicNs());
+        return clockStarted ? clock.Elapsed(MonotonicNs()) : 0;
     }
 
     void Recording::SetPaused(bool value) {
         {
             std::lock_guard lock(clockMutex);
-            value ? clock.Pause(MonotonicNs()) : clock.Resume(MonotonicNs());
+            // Before the first frame there is no clock to stop; frames resume it.
+            if (clockStarted) value ? clock.Pause(MonotonicNs()) : clock.Resume(MonotonicNs());
         }
         paused = value;
     }
 
     void Recording::PushAudio(float const* samples, int frames, int channels) {
-        if (!acceptAudio || paused || frames <= 0 || channels <= 0) return;
+        // Audio from before the first video frame is dropped, so both tracks start together.
+        if (!acceptAudio || paused || !clockStarted || frames <= 0 || channels <= 0) return;
         if (!audioSeen) {
             audioStartUs = ElapsedNs() / 1000;
             audioSeen = true;
