@@ -1,9 +1,13 @@
 #include "CameraConfig.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <format>
 #include <strings.h>
+#include <type_traits>
 
-#include "beatsaber-hook/shared/rapidjson/include/rapidjson/document.h"
+#include "JsonFile.hpp"
 
 namespace BeatCam {
     namespace {
@@ -19,11 +23,12 @@ namespace BeatCam {
         }
 
         void ReadFloat(Value const& obj, char const* key, float& out) {
-            if (auto v = Member(obj, key); v && v->IsNumber()) out = v->GetFloat();
+            if (auto v = Member(obj, key); v && v->IsNumber() && std::isfinite(v->GetFloat())) out = v->GetFloat();
         }
 
         void ReadInt(Value const& obj, char const* key, int& out) {
-            if (auto v = Member(obj, key); v && v->IsNumber()) out = int(v->GetDouble());
+            if (auto v = Member(obj, key); v && v->IsNumber())
+                out = int(std::clamp(v->GetDouble(), double(std::numeric_limits<int>::min()), double(std::numeric_limits<int>::max())));
         }
 
         void ReadVec3(Value const& obj, char const* key, float (&out)[3]) {
@@ -69,13 +74,13 @@ namespace BeatCam {
         // strtof also reads "Infinity" and "-Infinity", which is how .NET writes them.
         if (!lo.empty()) {
             float v = std::strtof(lo.c_str(), &end);
-            if (end != lo.c_str()) r.min = v;
+            if (end != lo.c_str() && !std::isnan(v)) r.min = v;
         }
         if (!hi.empty()) {
             float v = std::strtof(hi.c_str(), &end);
-            if (end != hi.c_str()) r.max = v;
+            if (end != hi.c_str() && !std::isnan(v)) r.max = v;
         }
-        return r;
+        return r.min <= r.max ? r : Range{};
     }
 
     std::optional<CameraConfig> ParseCamera(std::string const& name, std::string const& json, std::string* error) {
@@ -141,6 +146,77 @@ namespace BeatCam {
         ReadVec3(doc, "targetPos", c.targetPos);
         ReadVec3(doc, "targetRot", c.targetRot);
         return c;
+    }
+
+    std::optional<std::string> PatchCameraJson(std::string const& json, CameraConfig const& before, CameraConfig const& after) {
+        rapidjson::Document doc;
+        doc.Parse(json.data(), json.size());
+        if (doc.HasParseError() || !doc.IsObject()) return std::nullopt;
+        auto& allocator = doc.GetAllocator();
+        auto patch = [&]<typename T>(rapidjson::Value& parent, char const* group, char const* key,
+                                     T const& oldValue, T const& newValue) {
+            if (oldValue == newValue) return;
+            auto& target = group ? JsonFile::Object(parent, group, allocator) : parent;
+            rapidjson::Value value;
+            if constexpr (std::is_same_v<T, char const*>) value.SetString(newValue, allocator);
+            else value = rapidjson::Value(newValue);
+            JsonFile::Set(target, key, std::move(value), allocator);
+        };
+        patch(doc, nullptr, "type", kTypes[int(before.type)], kTypes[int(after.type)]);
+        patch(doc, nullptr, "FOV", before.fov, after.fov);
+        patch(doc, nullptr, "layer", before.layer, after.layer);
+        patch(doc, nullptr, "orthographic", before.orthographic, after.orthographic);
+        patch(doc, nullptr, "nearZ", before.nearZ, after.nearZ);
+        patch(doc, nullptr, "farZ", before.farZ, after.farZ);
+        auto const& b = before.visible;
+        auto const& a = after.visible;
+        patch(doc, "visibleObjects", "Walls", kWalls[int(b.walls)], kWalls[int(a.walls)]);
+        patch(doc, "visibleObjects", "Notes", kNotes[int(b.notes)], kNotes[int(a.notes)]);
+        patch(doc, "visibleObjects", "Avatar", kAvatar[int(b.avatar)], kAvatar[int(a.avatar)]);
+        patch(doc, "visibleObjects", "Debris", b.debris, a.debris);
+        patch(doc, "visibleObjects", "UI", b.ui, a.ui);
+        patch(doc, "visibleObjects", "Floor", b.floor, a.floor);
+        patch(doc, "visibleObjects", "CutParticles", b.cutParticles, a.cutParticles);
+        patch(doc, "visibleObjects", "EverythingElse", b.everythingElse, a.everythingElse);
+        patch(doc, "visibleObjects", "Sabers", b.sabers, a.sabers);
+        patch(doc, "viewRect", "x", before.viewRect.x, after.viewRect.x);
+        patch(doc, "viewRect", "y", before.viewRect.y, after.viewRect.y);
+        patch(doc, "viewRect", "width", before.viewRect.width, after.viewRect.width);
+        patch(doc, "viewRect", "height", before.viewRect.height, after.viewRect.height);
+        patch(doc, "Smoothfollow", "position", before.smoothFollow.position, after.smoothFollow.position);
+        patch(doc, "Smoothfollow", "rotation", before.smoothFollow.rotation, after.smoothFollow.rotation);
+        patch(doc, "Smoothfollow", "pivotingOffset", before.smoothFollow.pivotingOffset, after.smoothFollow.pivotingOffset);
+        patch(doc, "Follow360", "enabled", before.follow360.enabled, after.follow360.enabled);
+        patch(doc, "Follow360", "smoothing", before.follow360.smoothing, after.follow360.smoothing);
+        patch(doc, "MovementScript", "fromOrigin", before.movement.fromOrigin, after.movement.fromOrigin);
+        if (before.movement.scripts != after.movement.scripts) {
+            auto& movement = JsonFile::Object(doc, "MovementScript", allocator);
+            rapidjson::Value scripts(rapidjson::kArrayType);
+            for (auto const& name : after.movement.scripts)
+                scripts.PushBack(rapidjson::Value(name.data(), name.size(), allocator), allocator);
+            JsonFile::Set(movement, "scriptList", std::move(scripts), allocator);
+        }
+        auto patchRange = [&](char const* key, Range const& oldRange, Range const& newRange) {
+            if (oldRange == newRange) return;
+            auto& smooth = JsonFile::Object(doc, "Smoothfollow", allocator);
+            auto& limits = JsonFile::Object(smooth, "limits", allocator);
+            std::string const value = std::format("{}:{}",
+                std::isfinite(newRange.min) ? std::format("{}", newRange.min) : "-Infinity",
+                std::isfinite(newRange.max) ? std::format("{}", newRange.max) : "Infinity");
+            JsonFile::Set(limits, key, rapidjson::Value(value.data(), value.size(), allocator), allocator);
+        };
+        patchRange("pos_x", before.smoothFollow.posX, after.smoothFollow.posX);
+        patchRange("pos_y", before.smoothFollow.posY, after.smoothFollow.posY);
+        patchRange("pos_z", before.smoothFollow.posZ, after.smoothFollow.posZ);
+        patchRange("rot_x", before.smoothFollow.rotX, after.smoothFollow.rotX);
+        patchRange("rot_y", before.smoothFollow.rotY, after.smoothFollow.rotY);
+        patchRange("rot_z", before.smoothFollow.rotZ, after.smoothFollow.rotZ);
+        constexpr char const* axes[] = {"x", "y", "z"};
+        for (int i = 0; i < 3; ++i) {
+            patch(doc, "targetPos", axes[i], before.targetPos[i], after.targetPos[i]);
+            patch(doc, "targetRot", axes[i], before.targetRot[i], after.targetRot[i]);
+        }
+        return JsonFile::Serialize(doc);
     }
 
     std::string DefaultCameraJson() {

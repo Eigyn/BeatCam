@@ -1,0 +1,33 @@
+#pragma once
+
+#include "GlobalNamespace/VRController.hpp"
+#include "UnityEngine/GameObject.hpp"
+#include "UnityEngine/Pose.hpp"
+
+namespace BeatCam {
+    class WorldCamGizmo {
+       public:
+        enum class Change { Idle, Moving, Released };
+
+        explicit WorldCamGizmo(UnityEngine::Pose pose);
+        ~WorldCamGizmo();
+        WorldCamGizmo(WorldCamGizmo const&) = delete;
+        WorldCamGizmo& operator=(WorldCamGizmo const&) = delete;
+
+        UnityEngine::Pose Pose() const;
+        void SetPose(UnityEngine::Pose pose);
+        Change Update();
+
+       private:
+        struct Hand {
+            SafePtrUnity<GlobalNamespace::VRController> controller;
+            bool armed = false;
+        };
+
+        SafePtrUnity<UnityEngine::GameObject> handle;
+        Hand hands[2];
+        int grabbed = -1;
+        UnityEngine::Vector3 localPosition{0, 0, 0};
+        UnityEngine::Quaternion localRotation{0, 0, 0, 1};
+    };
+}

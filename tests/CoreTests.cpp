@@ -5,6 +5,7 @@
 
 #include "CameraConfig.hpp"
 #include "CullingMask.hpp"
+#include "JsonFile.hpp"
 #include "MediaClock.hpp"
 #include "MovementScript.hpp"
 #include "Scenes.hpp"
@@ -89,6 +90,34 @@ static void CameraConfigTests() {
     Check(ParseCamera("Num", R"({"type": 2})", &error)->type == CameraType::Positionable, "numeric enum");
 }
 
+static void CameraEditTests() {
+    auto const original = ParseCamera("Side", kCamera2Json, nullptr);
+    if (!original) return;
+    auto edited = *original;
+    edited.fov = 81;
+    edited.viewRect.width = .25f;
+    edited.targetPos[1] = 2.25f;
+    edited.visible.walls = WallVisibility::Hidden;
+    edited.smoothFollow.posX = ParseRange("-1:");
+    auto const json = PatchCameraJson(kCamera2Json, *original, edited);
+    Check(json.has_value(), "camera edit serializes");
+    if (!json) return;
+    rapidjson::Document saved;
+    saved.Parse(json->c_str());
+    Check(!saved.HasParseError() && saved.IsObject(), "camera edit yields an object");
+    if (!saved.IsObject()) return;
+    Check(saved.HasMember("VMCProtocol") && saved["antiAliasing"].GetInt() == 2 &&
+          saved["viewRect"].HasMember("locked") && saved["MovementScript"].HasMember("enableInMenu"),
+          "camera edit preserves PC-only fields, including nested fields");
+    Check(saved["visibleObjects"]["Avatar"].IsBool() && saved["farZ"].GetFloat() == 1000.0f,
+          "camera edit preserves the representation of untouched settings");
+    auto const roundTrip = ParseCamera("Side", *json, nullptr);
+    Check(roundTrip && Near(roundTrip->fov, 81) && Near(roundTrip->viewRect.width, .25f) &&
+          Near(roundTrip->targetPos[1], 2.25f) && roundTrip->visible.walls == WallVisibility::Hidden &&
+          roundTrip->smoothFollow.posX == edited.smoothFollow.posX, "camera edit round trips settings and pose");
+    Check(!PatchCameraJson("{", *original, edited), "camera edit rejects malformed source");
+}
+
 static void SceneTests() {
     std::vector<std::string> const cams = {"Main", "Side", "Top"};
     auto none = ParseScenes("{}");
@@ -163,6 +192,7 @@ static void CullingMaskTests() {
 int main() {
     MediaClockTests();
     CameraConfigTests();
+    CameraEditTests();
     SceneTests();
     MovementTests();
     CullingMaskTests();

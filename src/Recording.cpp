@@ -253,6 +253,7 @@ namespace BeatCam {
             if (idx < 0) {
                 ERROR("dequeueOutputBuffer failed ({})", (int)idx);
                 track.done = true;
+                Stop(true);
                 return;
             }
             size_t size = 0;

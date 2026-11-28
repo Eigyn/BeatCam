@@ -130,7 +130,10 @@ void main() {
                 it = gl.surfaces.emplace(r, s).first;
             }
             EGLSurface surface = it->second;
-            if (surface == EGL_NO_SURFACE) return;
+            if (surface == EGL_NO_SURFACE) {
+                r->Stop(true);
+                return;
+            }
 
             EGLContext prevContext = eglGetCurrentContext();
             EGLSurface prevDraw = eglGetCurrentSurface(EGL_DRAW), prevRead = eglGetCurrentSurface(EGL_READ);
@@ -140,6 +143,7 @@ void main() {
             if (!eglMakeCurrent(gl.display, surface, surface, gl.context)) {
                 ERROR("S2: eglMakeCurrent failed (0x{:x})", eglGetError());
                 glDeleteSync(fence);
+                r->Stop(true);
                 return;
             }
             glWaitSync(fence, 0, GL_TIMEOUT_IGNORED);
@@ -174,7 +178,12 @@ void main() {
                 }
                 glBindTexture(GL_TEXTURE_2D, 0);
                 if (gl.presentationTime) gl.presentationTime(gl.display, surface, c.ptsNs);
-                eglSwapBuffers(gl.display, surface);
+                if (!eglSwapBuffers(gl.display, surface)) {
+                    ERROR("Could not submit the recording frame (0x{:x})", eglGetError());
+                    r->Stop(true);
+                }
+            } else {
+                r->Stop(true);
             }
             eglMakeCurrent(gl.display, prevDraw, prevRead, prevContext);
         }
@@ -210,6 +219,8 @@ void main() {
                 EndRecording(c);
             } else if (gl.ready) {
                 DrawFrame(c);
+            } else {
+                c.recording->Stop(true);
             }
         }
 

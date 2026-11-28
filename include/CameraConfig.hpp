@@ -19,6 +19,7 @@ namespace BeatCam {
         float min = -std::numeric_limits<float>::infinity();
         float max = std::numeric_limits<float>::infinity();
         bool IsSet() const { return min != -std::numeric_limits<float>::infinity() || max != std::numeric_limits<float>::infinity(); }
+        bool operator==(Range const&) const = default;
     };
 
     struct CameraConfig {
@@ -69,6 +70,8 @@ namespace BeatCam {
 
     // nullopt (with *error set) if the text is not a JSON object.
     std::optional<CameraConfig> ParseCamera(std::string const& name, std::string const& json, std::string* error);
+    // Apply only changed settings to the original Camera2 document.
+    std::optional<std::string> PatchCameraJson(std::string const& json, CameraConfig const& before, CameraConfig const& after);
     // BeatCam's first camera: third person, behind and above the player, in Camera2's format.
     std::string DefaultCameraJson();
 

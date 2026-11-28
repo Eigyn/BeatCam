@@ -1,0 +1,103 @@
+#include "WorldCamGizmo.hpp"
+
+#include "CullingMask.hpp"
+#include "UnityEngine/Collider.hpp"
+#include "UnityEngine/PrimitiveType.hpp"
+#include "UnityEngine/Transform.hpp"
+#include "UnityEngine/XR/XRNode.hpp"
+#include "VRUIControls/VRPointer.hpp"
+
+using namespace UnityEngine;
+
+namespace BeatCam {
+    namespace {
+        void AddPart(Transform* parent, PrimitiveType type, Vector3 position, Vector3 scale, Quaternion rotation) {
+            auto part = GameObject::CreatePrimitive(type);
+            part->set_layer(Layer::HmdOnly);
+            if (auto collider = part->GetComponent<Collider*>()) Object::DestroyImmediate(collider);
+            auto transform = part->get_transform();
+            transform->SetParent(parent, false);
+            transform->set_localPosition(position);
+            transform->set_localScale(scale);
+            transform->set_localRotation(rotation);
+        }
+    }
+
+    WorldCamGizmo::WorldCamGizmo(UnityEngine::Pose pose) {
+        handle = GameObject::New_ctor("BeatCam Camera Handle");
+        handle->set_layer(Layer::HmdOnly);
+        auto root = handle->get_transform();
+        AddPart(root, PrimitiveType::Cube, Vector3(0, 0, -0.10f), Vector3(0.29f, 0.18f, 0.20f),
+                Quaternion(0, 0, 0, 1));
+        AddPart(root, PrimitiveType::Cylinder, Vector3(0, 0, 0.025f), Vector3(0.15f, 0.045f, 0.15f),
+                Quaternion::Euler(90, 0, 0));
+        AddPart(root, PrimitiveType::Cube, Vector3(-0.06f, 0.106f, -0.11f), Vector3(0.10f, 0.04f, 0.11f),
+                Quaternion(0, 0, 0, 1));
+        SetPose(pose);
+        // Use the same controller poses and trigger values as the menu pointer.
+        for (auto pointer : Object::FindObjectsOfType<VRUIControls::VRPointer*>()) {
+            if (!pointer->get_isActiveAndEnabled()) continue;
+            hands[0].controller = pointer->_leftVRController.ptr();
+            hands[1].controller = pointer->_rightVRController.ptr();
+            if (hands[0].controller || hands[1].controller) break;
+        }
+        for (auto controller : Object::FindObjectsOfType<GlobalNamespace::VRController*>()) {
+            if (controller->get_mouseMode()) continue;
+            auto const node = controller->get_node();
+            int const hand = node == XR::XRNode::LeftHand ? 0 : node == XR::XRNode::RightHand ? 1 : -1;
+            if (hand >= 0 && !hands[hand].controller) hands[hand].controller = controller;
+        }
+    }
+
+    WorldCamGizmo::~WorldCamGizmo() {
+        if (handle) {
+            handle->SetActive(false);
+            Object::Destroy(handle.ptr());
+        }
+    }
+
+    UnityEngine::Pose WorldCamGizmo::Pose() const {
+        auto root = handle->get_transform();
+        return UnityEngine::Pose(root->get_position(), root->get_rotation());
+    }
+
+    void WorldCamGizmo::SetPose(UnityEngine::Pose pose) {
+        if (grabbed < 0) handle->get_transform()->SetPositionAndRotation(pose.position, pose.rotation);
+    }
+
+    WorldCamGizmo::Change WorldCamGizmo::Update() {
+        if (grabbed >= 0) {
+            auto& hand = hands[grabbed];
+            auto control = hand.controller ? hand.controller.ptr() : nullptr;
+            if (!control || !control->get_poseValid() || control->get_triggerValue() < 0.35f) {
+                grabbed = -1;
+                return Change::Released;
+            }
+            auto const rotation = control->get_rotation();
+            handle->get_transform()->SetPositionAndRotation(
+                Vector3::op_Addition(control->get_position(), Quaternion::op_Multiply(rotation, localPosition)),
+                Quaternion::op_Multiply(rotation, localRotation));
+            return Change::Moving;
+        }
+
+        auto const pose = Pose();
+        for (int i = 0; i < 2; ++i) {
+            auto& hand = hands[i];
+            auto control = hand.controller ? hand.controller.ptr() : nullptr;
+            if (!control || !control->get_poseValid()) continue;
+            float const trigger = control->get_triggerValue();
+            if (trigger < 0.35f) hand.armed = true;
+            if (trigger < 0.7f || !hand.armed) continue;
+            hand.armed = false;
+            auto const delta = Vector3::op_Subtraction(pose.position, control->get_position());
+            float const distance = Vector3::Dot(delta, control->get_forward());
+            if (distance < 0 || distance > 8 || Vector3::Dot(delta, delta) - distance * distance > 0.20f * 0.20f) continue;
+            auto const inverse = Quaternion::Inverse(control->get_rotation());
+            localPosition = Quaternion::op_Multiply(inverse, delta);
+            localRotation = Quaternion::op_Multiply(inverse, pose.rotation);
+            grabbed = i;
+            return Change::Moving;
+        }
+        return Change::Idle;
+    }
+}

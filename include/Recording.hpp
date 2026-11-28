@@ -38,6 +38,7 @@ namespace BeatCam {
         int Width() const { return settings.width; }
         int Height() const { return settings.height; }
         std::string const& Path() const { return settings.path; }
+        bool AcceptsVideoFrames() const { return !stopRequested; }
         // Main thread, once per submitted frame: its timestamp in ns. The first call starts
         // the clock, so video and audio both begin at zero; players ignore any start offset
         // between tracks (MediaMuxer writes no edit list).

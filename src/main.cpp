@@ -4,6 +4,7 @@
 #include "GlobalNamespace/BeatmapKey.hpp"
 #include "GlobalNamespace/GameplayCoreInstaller.hpp"
 #include "GlobalNamespace/GameplayCoreSceneSetupData.hpp"
+#include "GlobalNamespace/MainFlowCoordinator.hpp"
 #include "GlobalNamespace/ParametricBoxFakeGlowController.hpp"
 #include "GlobalNamespace/StretchableObstacle.hpp"
 #include "Level.hpp"
@@ -32,10 +33,17 @@ MAKE_HOOK_MATCH(AudioTimeSyncController_StartSong, &GlobalNamespace::AudioTimeSy
 // Runs before StartSong for every level; records what the scene choice needs.
 MAKE_HOOK_MATCH(GameplayCoreInstaller_InstallBindings, &GlobalNamespace::GameplayCoreInstaller::InstallBindings, void,
                 GlobalNamespace::GameplayCoreInstaller* self) {
+    BeatCam::StopMenuPreviews();
     GameplayCoreInstaller_InstallBindings(self);
     BeatCam::Level::is360 = false;
     if (auto data = self->_sceneSetupData)
         if (auto characteristic = data->beatmapKey.beatmapCharacteristic) BeatCam::Level::is360 = characteristic->get_containsRotationEvents();
+}
+
+MAKE_HOOK_MATCH(MainFlowCoordinator_DidActivate, &GlobalNamespace::MainFlowCoordinator::DidActivate, void,
+                GlobalNamespace::MainFlowCoordinator* self, bool firstActivation, bool addedToHierarchy, bool screenSystemEnabling) {
+    MainFlowCoordinator_DidActivate(self, firstActivation, addedToHierarchy, screenSystemEnabling);
+    BeatCam::RestoreMenuOutput();
 }
 
 // Ported from Camera2 HarmonyPatches/TransparentWalls.cs (MIT): wall glow and core on their own
@@ -63,6 +71,7 @@ MOD_EXPORT_FUNC void late_load() noexcept {
     static auto hookLogger = Paper::ConstLoggerContext(MOD_ID);
     INSTALL_HOOK(hookLogger, AudioTimeSyncController_StartSong);
     INSTALL_HOOK(hookLogger, GameplayCoreInstaller_InstallBindings);
+    INSTALL_HOOK(hookLogger, MainFlowCoordinator_DidActivate);
     INSTALL_HOOK(hookLogger, StretchableObstacle_SetAllProperties);
     BeatCam::Settings::Register();
     INFO("BeatCam loaded, version {}", VERSION);

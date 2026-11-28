@@ -2,10 +2,8 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 
-#include "beatsaber-hook/shared/config/rapidjson-utils.hpp"
+#include "JsonFile.hpp"
 #include "logging.hpp"
 
 namespace fs = std::filesystem;
@@ -25,38 +23,32 @@ namespace BeatCam {
 
         template <typename T>
         void ReadNumber(rapidjson::Value const& v, char const* key, T& out, T lo, T hi) {
-            if (v.HasMember(key) && v[key].IsNumber()) out = std::clamp(static_cast<T>(v[key].GetDouble()), lo, hi);
+            if (v.HasMember(key) && v[key].IsNumber())
+                out = static_cast<T>(std::clamp(v[key].GetDouble(), double(lo), double(hi)));
         }
     }
 
-    void SaveConfig(Config const& c) {
+    bool SaveConfig(Config const& c) {
         rapidjson::Document doc(rapidjson::kObjectType);
-        auto& a = doc.GetAllocator();
-        doc.AddMember("enabled", c.enabled, a);
-        doc.AddMember("renderEnabled", c.renderEnabled, a);
-        doc.AddMember("audio", c.audio, a);
-        doc.AddMember("width", c.width, a);
-        doc.AddMember("height", c.height, a);
-        doc.AddMember("fps", c.fps, a);
-        doc.AddMember("bitrate", c.bitrate, a);
-        doc.AddMember("outputDir", rapidjson::Value(c.outputDir.c_str(), a), a);
-
-        rapidjson::StringBuffer buf;
-        rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buf);
-        doc.Accept(writer);
-        // Write a temp file and swap it in, so a crash mid-write never leaves half a config.
-        std::string const tmp = ConfigPath() + ".tmp";
-        {
-            std::ofstream out(tmp);
-            out << buf.GetString();
-            if (!out) {
-                ERROR("Could not write {}", tmp);
-                return;
-            }
+        if (auto text = JsonFile::Read(ConfigPath())) {
+            doc.Parse(text->data(), text->size());
+            if (doc.HasParseError() || !doc.IsObject()) return false;
+        } else {
+            std::error_code ec;
+            if (fs::exists(ConfigPath(), ec) || ec) return false;
         }
-        std::error_code ec;
-        fs::rename(tmp, ConfigPath(), ec);
-        if (ec) ERROR("Could not save {}: {}", ConfigPath(), ec.message());
+        auto& a = doc.GetAllocator();
+        auto set = [&](char const* key, auto value) { JsonFile::Set(doc, key, rapidjson::Value(value), a); };
+        set("enabled", c.enabled);
+        set("renderEnabled", c.renderEnabled);
+        set("audio", c.audio);
+        set("preview", int(c.preview));
+        set("width", c.width);
+        set("height", c.height);
+        set("fps", c.fps);
+        set("bitrate", c.bitrate);
+        JsonFile::Set(doc, "outputDir", rapidjson::Value(c.outputDir.c_str(), a), a);
+        return JsonFile::Write(ConfigPath(), doc);
     }
 
     Config LoadConfig() {
@@ -64,38 +56,45 @@ namespace BeatCam {
         std::error_code ec;
         fs::create_directories(DataDir(), ec);
 
-        std::ifstream in(ConfigPath());
-        if (!in) {
-            SaveConfig(c);
-            INFO("Wrote default config to {}", ConfigPath());
+        auto text = JsonFile::Read(ConfigPath());
+        if (!text) {
+            if (!fs::exists(ConfigPath(), ec) && !ec && SaveConfig(c))
+                INFO("Wrote default config to {}", ConfigPath());
             return c;
         }
-        std::stringstream text;
-        text << in.rdbuf();
-        in.close();
 
         rapidjson::Document doc;
-        doc.Parse(text.str().c_str());
+        doc.Parse(text->data(), text->size());
         if (doc.HasParseError() || !doc.IsObject()) {
             // Keep the user's file for inspection instead of overwriting it.
-            fs::rename(ConfigPath(), ConfigPath() + ".corrupted", ec);
-            SaveConfig(c);
-            ERROR("BeatCam.json did not parse; moved it to BeatCam.json.corrupted and wrote defaults");
+            auto backup = ConfigPath() + ".corrupted";
+            for (int i = 1; fs::exists(backup, ec) && !ec; ++i)
+                backup = ConfigPath() + ".corrupted." + std::to_string(i);
+            if (!ec) fs::rename(ConfigPath(), backup, ec);
+            if (!ec) {
+                SaveConfig(c);
+                ERROR("BeatCam.json did not parse; saved the original to {}", backup);
+            } else {
+                ERROR("BeatCam.json did not parse and could not be moved: {}", ec.message());
+            }
             return c;
         }
 
         ReadBool(doc, "enabled", c.enabled);
         ReadBool(doc, "renderEnabled", c.renderEnabled);
         ReadBool(doc, "audio", c.audio);
+        int preview = 0;
+        ReadNumber(doc, "preview", preview, 0, int(PreviewVisibility::MenusAndSongs));
+        c.preview = PreviewVisibility(preview);
         ReadNumber(doc, "width", c.width, 320, 2560);
         ReadNumber(doc, "height", c.height, 240, 1440);
         ReadNumber(doc, "fps", c.fps, 1, 72);
         ReadNumber(doc, "bitrate", c.bitrate, 1'000'000, 40'000'000);
         if (doc.HasMember("outputDir") && doc["outputDir"].IsString()) c.outputDir = doc["outputDir"].GetString();
 
-        // H.264 encoders want sizes in whole macroblocks.
+        // Keep existing alignment for custom sizes. The encoder handles standard 1080p.
         c.width &= ~15;
-        c.height &= ~15;
+        if (c.height != 1080) c.height &= ~15;
         return c;
     }
 }

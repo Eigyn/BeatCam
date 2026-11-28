@@ -3,6 +3,8 @@
 #include <string>
 
 namespace BeatCam {
+    enum class PreviewVisibility { Hidden, Menus, MenusAndSongs };
+
     // BeatCam.json in the mod data folder: output and recording settings (cameras are in
     // Cameras/, see CameraStore). Read fresh at every song start, so it can be
     // edited over adb between songs.
@@ -11,6 +13,7 @@ namespace BeatCam {
         // false: no spectator render or recording, only frame-time stats (baseline for S1).
         bool renderEnabled = true;
         bool audio = true;
+        PreviewVisibility preview = PreviewVisibility::Hidden;
         int width = 1280;
         int height = 720;
         int fps = 30;
@@ -20,5 +23,5 @@ namespace BeatCam {
 
     std::string const& DataDir();
     Config LoadConfig();
-    void SaveConfig(Config const& config);
+    bool SaveConfig(Config const& config);
 }

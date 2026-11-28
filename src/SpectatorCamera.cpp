@@ -1,6 +1,7 @@
 #include "SpectatorCamera.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -22,6 +23,7 @@
 #include "GlobalNamespace/SettingsManager.hpp"
 #include "GlobalNamespace/VRCenterAdjust.hpp"
 #include "Level.hpp"
+#include "PreviewScreen.hpp"
 #include "Recording.hpp"
 #include "RenderBridge.hpp"
 #include "System/Type.hpp"
@@ -31,6 +33,7 @@
 #include "UnityEngine/Component.hpp"
 #include "UnityEngine/Object.hpp"
 #include "UnityEngine/Quaternion.hpp"
+#include "UnityEngine/Rect.hpp"
 #include "UnityEngine/Rendering/GraphicsDeviceType.hpp"
 #include "UnityEngine/StereoTargetEyeMask.hpp"
 #include "UnityEngine/SystemInfo.hpp"
@@ -38,11 +41,13 @@
 #include "UnityEngine/Transform.hpp"
 #include "UnityEngine/Vector3.hpp"
 #include "System/IntPtr.hpp"
+#include "WorldCamGizmo.hpp"
 #include "beatsaber-hook/shared/utils/typedefs-wrappers.hpp"
 #include "logging.hpp"
 
 DEFINE_TYPE(BeatCam, SpectatorCamera);
 DEFINE_TYPE(BeatCam, AudioTap);
+DEFINE_TYPE(BeatCam, MenuPreviewRunner);
 
 using namespace UnityEngine;
 
@@ -76,6 +81,11 @@ namespace BeatCam {
         Vector3 lastPos = Vector3(0, 0, 0), scriptPos = Vector3(0, 0, 0);
         Quaternion lastRot = Quaternion(0, 0, 0, 1), scriptRot = Quaternion(0, 0, 0, 1);
         float lastFov = 0;
+
+        void Release() {
+            if (camera) Object::Destroy(camera->get_gameObject());
+            if (texture) Object::Destroy(texture.ptr());
+        }
     };
 
     struct SpectatorState {
@@ -87,6 +97,7 @@ namespace BeatCam {
         float spawnLookupTimer = 0;
         Vector3 roomCenter = Vector3(0, 0, 0);
         std::shared_ptr<Recording> recording;
+        std::unique_ptr<PreviewScreen> outputPreview;
         float accumulator = 0;
         float sinceRender = 0;
         bool gamePaused = false;
@@ -96,6 +107,17 @@ namespace BeatCam {
         float windowTime = 0;
         int renders = 0;
         double renderCpuMs = 0;
+    };
+
+    struct MenuPreviewState {
+        SafePtrUnity<Camera> main;
+        SafePtrUnity<Transform> previewParent;
+        SpectatorState output;
+        std::optional<View> selected;
+        std::unique_ptr<PreviewScreen> selectedScreen;
+        std::unique_ptr<WorldCamGizmo> gizmo;
+        std::function<void(Pose)> onRelease;
+        float elapsed = 0;
     };
 
     namespace {
@@ -194,31 +216,50 @@ namespace BeatCam {
 
         // The camera's own texture, sized like its part of the video (Camera2 Cam.UpdateRenderTextureAndView,
         // without render scale), and where that part sits.
-        std::pair<RenderTexture*, FrameLayer> CreateTexture(CameraConfig const& c, int outWidth, int outHeight) {
+        FrameLayer TextureRect(CameraConfig const& c, int outWidth, int outHeight) {
             auto const& r = c.viewRect;
             // Camera2 limits a view to twice the screen size.
-            int const w = std::clamp(int(std::lround(r.width * outWidth)), 16, 2 * outWidth);
-            int const h = std::clamp(int(std::lround(r.height * outHeight)), 16, 2 * outHeight);
-            auto rt = RenderTexture::New_ctor(w, h, 24);
+            int const w = int(std::lround(std::clamp(r.width * outWidth, 16.0f, float(2 * outWidth))));
+            int const h = int(std::lround(std::clamp(r.height * outHeight, 16.0f, float(2 * outHeight))));
+            return {0, int(std::lround(std::clamp(r.x, -2.0f, 2.0f) * outWidth)),
+                    int(std::lround(std::clamp(r.y, -2.0f, 2.0f) * outHeight)), w, h};
+        }
+
+        std::pair<RenderTexture*, FrameLayer> CreateTexture(FrameLayer rect, bool encoder) {
+            auto rt = RenderTexture::New_ctor(rect.width, rect.height, 24);
             // No MSAA: the encoder samples this texture directly, and an MSAA target has no
             // single texture to sample.
             rt->set_antiAliasing(1);
             rt->set_useMipMap(false);
             rt->Create();
-            auto const gl = uint32_t(reinterpret_cast<uintptr_t>(static_cast<void*>(rt->GetNativeTexturePtr().m_value)));
-            return {rt, FrameLayer{gl, int(std::lround(r.x * outWidth)), int(std::lround(r.y * outHeight)), w, h}};
+            if (encoder)
+                rect.texture = uint32_t(reinterpret_cast<uintptr_t>(static_cast<void*>(rt->GetNativeTexturePtr().m_value)));
+            return {rt, rect};
         }
 
-        void ConfigureCamera(Camera* cam, CameraConfig const& c, int gameMask, RenderTexture* target) {
+        void ConfigureCamera(Camera* cam, CameraConfig const& c, Camera* main, RenderTexture* target) {
             cam->set_targetTexture(target);
+            cam->set_forceIntoRenderTexture(true);
             cam->ResetAspect();
             cam->set_fieldOfView(c.fov);
             cam->set_orthographic(c.orthographic);
             cam->set_orthographicSize(c.fov * 0.0333f);  // Camera2's FOV-to-size factor
             cam->set_farClipPlane(c.farZ);
-            if (c.nearZ > 0) cam->set_nearClipPlane(c.nearZ);
+            cam->set_nearClipPlane(c.nearZ > 0 ? c.nearZ : main->get_nearClipPlane());
             cam->set_depth(float(c.layer));
-            cam->set_cullingMask(BuildCullingMask(gameMask, c));
+            cam->set_cullingMask(BuildCullingMask(main->get_cullingMask(), c));
+        }
+
+        std::unique_ptr<PreviewScreen> ShowOutput(SpectatorState const& s, bool inSong) {
+            auto screen = std::make_unique<PreviewScreen>(nullptr);
+            float const aspect = float(s.config.width) / s.config.height;
+            float const width = inSong ? 1.15f : 1.35f;
+            screen->PlaceInWorld(inSong ? Vector3(2.15f, 1.62f, 3.5f) : Vector3(2.1f, 1.85f, 3.1f),
+                                 Quaternion::Euler(0, inSong ? 25 : 30, 0), width, width / aspect);
+            std::vector<PreviewLayer> layers;
+            for (auto const& v : s.views) layers.push_back({v.texture.ptr(), v.layer});
+            screen->SetLayers(layers, s.config.width, s.config.height);
+            return screen;
         }
 
         // Camera2 GameScenes.cs: the platform outline is not on the floor layer, so hiding the
@@ -322,6 +363,223 @@ namespace BeatCam {
             t->set_rotation(rot);
             v.camera->set_fieldOfView(v.fov);
         }
+
+        SafePtrUnity<MenuPreviewRunner> menuPreview;
+
+        MenuPreviewState* GetMenuPreview() {
+            if (menuPreview && menuPreview->state && menuPreview->state->main) return menuPreview->state;
+            StopMenuPreviews();
+            auto main = Camera::get_main();
+            if (!main) return nullptr;
+            auto host = GameObject::New_ctor("BeatCam Menu Preview Rig");
+            menuPreview = host->AddComponent<MenuPreviewRunner*>();
+            menuPreview->state = new MenuPreviewState;
+            menuPreview->state->main = main;
+            menuPreview->state->output.head = main->get_transform();
+            return menuPreview->state;
+        }
+
+        void DropMenuRigIfIdle() {
+            if (menuPreview && !menuPreview->state->selected && !menuPreview->state->output.outputPreview)
+                StopMenuPreviews();
+        }
+
+        View CreateMenuView(Camera* main, CameraConfig const& config, FrameLayer rect) {
+            View view{config};
+            auto go = GameObject::New_ctor("BeatCam Menu Camera");
+            go->set_layer(Layer::HmdOnly);
+            view.camera = go->AddComponent<Camera*>();
+            view.camera->set_enabled(false);
+            view.camera->CopyFrom(main);
+            view.camera->set_enabled(false);
+            view.camera->set_stereoTargetEye(StereoTargetEyeMask::None);
+            view.camera->set_clearFlags(CameraClearFlags::SolidColor);
+            view.camera->set_rect(Rect(0, 0, 1, 1));
+            view.camera->ResetProjectionMatrix();
+            auto [texture, layer] = CreateTexture(rect, false);
+            view.texture = texture;
+            view.layer = layer;
+            ConfigureCamera(view.camera.ptr(), config, main, texture);
+            view.fov = config.fov;
+            return view;
+        }
+
+        void ClearSelected(MenuPreviewState& state) {
+            state.gizmo.reset();
+            state.onRelease = {};
+            state.selectedScreen.reset();
+            if (state.selected) state.selected->Release();
+            state.selected.reset();
+            state.previewParent.clear();
+        }
+
+        void ClearMenuOutput(SpectatorState& state) {
+            state.outputPreview.reset();
+            for (auto& v : state.views) v.Release();
+            state.views.clear();
+        }
+
+        Pose ConfiguredPose(CameraConfig const& config) {
+            return Pose(Vec(config.targetPos), Euler(config.targetRot));
+        }
+
+        void SetViewPose(View& view, Pose pose) {
+            auto const euler = pose.rotation.get_eulerAngles();
+            std::array const position{pose.position.x, pose.position.y, pose.position.z};
+            std::array const rotation{euler.x, euler.y, euler.z};
+            std::ranges::copy(position, view.config.targetPos);
+            std::ranges::copy(rotation, view.config.targetRot);
+        }
+
+        FrameLayer SelectedRect(Config const& output, CameraConfig const& camera) {
+            return TextureRect(camera, 640, std::max(16, 640 * output.height / output.width));
+        }
+    }
+
+    void SyncMenuOutput(Config const& config, CameraSetup const& setup) {
+        Guard("Updating the BeatCam output preview", [&] {
+            if (config.preview == PreviewVisibility::Hidden) {
+                if (menuPreview) {
+                    ClearMenuOutput(menuPreview->state->output);
+                    menuPreview->state->output.config = config;
+                }
+                DropMenuRigIfIdle();
+                return;
+            }
+            auto state = GetMenuPreview();
+            if (!state) return;
+            auto& output = state->output;
+            ClearMenuOutput(output);
+            output.config = config;
+            // The world screen uses the output aspect and layer layout at a smaller menu resolution.
+            output.config.width = std::min(config.width, 960);
+            output.config.height = std::max(16, output.config.width * config.height / config.width);
+            for (auto const& camera : CamerasFor(setup, {SceneType::Menu})) {
+                output.views.push_back(CreateMenuView(state->main.ptr(), camera,
+                                                       TextureRect(camera, output.config.width, output.config.height)));
+            }
+            output.outputPreview = ShowOutput(output, false);
+        });
+    }
+
+    void RestoreMenuOutput() {
+        Guard("Restoring the BeatCam output preview", [] {
+            if (menuPreview && menuPreview->state->output.outputPreview) return;
+            auto const config = LoadConfig();
+            if (config.preview != PreviewVisibility::Hidden) SyncMenuOutput(config, LoadCameraSetup());
+        });
+    }
+
+    void OpenCameraPreview(Transform* parent, CameraConfig const& camera) {
+        Guard("Opening the BeatCam camera preview", [&] {
+            auto state = GetMenuPreview();
+            if (!state) return;
+            ClearSelected(*state);
+            state->previewParent = parent;
+            state->selected.emplace(CreateMenuView(state->main.ptr(), camera, SelectedRect(LoadConfig(), camera)));
+            state->selectedScreen = std::make_unique<PreviewScreen>(parent);
+            state->selectedScreen->SetTexture(state->selected->texture.ptr(), 16.0f / 9);
+        });
+    }
+
+    void UpdateCameraPreview(CameraConfig const& camera) {
+        Guard("Updating the BeatCam camera preview", [&] {
+            if (!menuPreview || !menuPreview->state->selected) return;
+            auto& state = *menuPreview->state;
+            auto& view = *state.selected;
+            auto const rect = SelectedRect(LoadConfig(), camera);
+            if (rect.width != view.layer.width || rect.height != view.layer.height) {
+                auto previous = view.texture;
+                auto [texture, layer] = CreateTexture(rect, false);
+                view.texture = texture;
+                view.layer = layer;
+                state.selectedScreen->SetTexture(texture, 16.0f / 9);
+                Object::Destroy(previous.ptr());
+            }
+            view.config = camera;
+            view.fov = camera.fov;
+            ConfigureCamera(view.camera.ptr(), camera, state.main.ptr(), view.texture.ptr());
+            if (state.gizmo) state.gizmo->SetPose(ConfiguredPose(camera));
+        });
+    }
+
+    void SetMenuCameraGizmo(std::function<void(Pose)> onRelease) {
+        Guard("Updating the BeatCam camera handle", [&] {
+            if (!menuPreview || !menuPreview->state->selected) return;
+            auto& state = *menuPreview->state;
+            state.gizmo.reset();
+            state.onRelease = std::move(onRelease);
+            if (state.onRelease) state.gizmo = std::make_unique<WorldCamGizmo>(ConfiguredPose(state.selected->config));
+        });
+    }
+
+    void CloseCameraPreview() {
+        Guard("Closing the BeatCam camera preview", [&] {
+            if (menuPreview) ClearSelected(*menuPreview->state);
+            DropMenuRigIfIdle();
+        });
+    }
+
+    void StopMenuPreviews() {
+        Guard("Closing the BeatCam menu previews", [&] {
+            if (!menuPreview) return;
+            auto go = menuPreview->get_gameObject();
+            menuPreview.clear();
+            go->SetActive(false);
+            Object::Destroy(go);
+        });
+    }
+
+    void MenuPreviewRunner::LateUpdate() {
+        if (!state) return;
+        Guard("Rendering the BeatCam menu previews", [&] {
+            if (!state->main) {
+                get_gameObject()->SetActive(false);
+                Object::Destroy(get_gameObject());
+                return;
+            }
+            if (state->selected && (!state->previewParent || !state->previewParent->get_gameObject()->get_activeInHierarchy()))
+                ClearSelected(*state);
+            if (state->gizmo && state->selected) {
+                auto const change = state->gizmo->Update();
+                if (change != WorldCamGizmo::Change::Idle) {
+                    auto const pose = state->gizmo->Pose();
+                    SetViewPose(*state->selected, pose);
+                    for (auto& view : state->output.views)
+                        if (view.config.name == state->selected->config.name) SetViewPose(view, pose);
+                    if (change == WorldCamGizmo::Change::Released && state->onRelease) {
+                        auto callback = state->onRelease;
+                        callback(pose);
+                    }
+                }
+            }
+            auto& output = state->output;
+            if (!output.outputPreview && !state->selected) {
+                DropMenuRigIfIdle();
+                return;
+            }
+            state->elapsed += Time::get_unscaledDeltaTime();
+            float const interval = 1.0f / std::min(output.config.fps, 30);
+            if (state->elapsed < interval) return;
+            float const step = state->elapsed;
+            state->elapsed = std::fmod(step, interval);
+            auto render = [&](View& view) {
+                UpdateView(output, view, step, 0);
+                view.camera->Render();
+            };
+            for (auto& view : output.views) render(view);
+            if (state->selected) render(*state->selected);
+        });
+    }
+
+    void MenuPreviewRunner::OnDestroy() {
+        if (!state) return;
+        Guard("Destroying the BeatCam menu previews", [&] {
+            ClearSelected(*state);
+            ClearMenuOutput(state->output);
+        });
+        delete state;
+        state = nullptr;
     }
 
     void SpectatorCamera::AttachTo(GlobalNamespace::AudioTimeSyncController* song) {
@@ -329,7 +587,7 @@ namespace BeatCam {
             auto host = song->get_gameObject();
             if (host->GetComponent<SpectatorCamera*>()) return;
             Config config = LoadConfig();
-            if (!config.enabled) return;
+            if (!config.enabled && config.preview != PreviewVisibility::MenusAndSongs) return;
             auto self = host->AddComponent<SpectatorCamera*>();
             self->song = song;
             self->state = new SpectatorState{config};
@@ -361,17 +619,17 @@ namespace BeatCam {
         if (Level::is360) candidates.push_back(SceneType::Playing360);
         candidates.push_back(SceneType::Playing);
         candidates.push_back(SceneType::Menu);
-        std::vector<std::string> names;
-        for (auto const& cam : s.setup.cameras) names.push_back(cam.name);
-        std::vector<CameraConfig> active;
-        for (auto const& name : ResolveCameras(s.setup.scenes, candidates, names))
-            for (auto const& cam : s.setup.cameras)
-                if (cam.name == name) active.push_back(cam);
+        auto const active = CamerasFor(s.setup, candidates);
         if (active.empty()) {
             WARNING("No cameras assigned to this scene in Scenes.json; not recording");
             return;
         }
-        std::stable_sort(active.begin(), active.end(), [](auto const& a, auto const& b) { return a.layer < b.layer; });
+        bool const showOutput = c.preview == PreviewVisibility::MenusAndSongs;
+        bool const record = c.enabled && c.renderEnabled;
+        if (!showOutput && !record) {
+            INFO("renderEnabled is false; measuring frame times only");
+            return;
+        }
 
         Level::relayerWalls = std::any_of(active.begin(), active.end(), [](auto const& v) { return v.visible.walls != WallVisibility::Visible; });
         if (Level::relayerWalls) {
@@ -388,7 +646,6 @@ namespace BeatCam {
             }
         }
 
-        int const gameMask = main->get_cullingMask();
         auto templateObject = CloneHeadCamera(main);
         static std::mt19937 random{std::random_device{}()};
         std::string list;
@@ -397,10 +654,10 @@ namespace BeatCam {
             go->set_name("BeatCam_" + cfg.name);
             View v{cfg};
             v.camera = go->GetComponent<Camera*>();
-            auto [rt, layer] = CreateTexture(cfg, c.width, c.height);
+            auto [rt, layer] = CreateTexture(TextureRect(cfg, c.width, c.height), record);
             v.texture = rt;
             v.layer = layer;
-            ConfigureCamera(v.camera.ptr(), cfg, gameMask, rt);
+            ConfigureCamera(v.camera.ptr(), cfg, main, rt);
             v.fov = v.lastFov = cfg.fov;
             // Camera2 picks one of the camera's scripts at random.
             std::vector<MovementScript const*> scripts;
@@ -422,10 +679,8 @@ namespace BeatCam {
         Object::Destroy(templateObject);
         INFO("Cameras for this song: {}{}", list, Level::is360 ? "(360 level)" : "");
 
-        if (!c.renderEnabled) {
-            INFO("renderEnabled is false; measuring frame times only");
-            return;
-        }
+        if (showOutput) s.outputPreview = ShowOutput(s, true);
+        if (!record) return;
         if (c.audio) {
             // Unity mixes through the one active and enabled listener; a filter on any other is never called.
             for (auto l : Object::FindObjectsOfType<AudioListener*>()) {
@@ -467,7 +722,8 @@ namespace BeatCam {
                 s.gamePaused = paused;
                 if (s.recording) s.recording->SetPaused(paused);
             }
-            if (paused || !s.config.renderEnabled || s.views.empty()) {
+            if (s.recording && !s.recording->AcceptsVideoFrames()) EndRecording(false);
+            if (paused || (!s.recording && !s.outputPreview) || s.views.empty()) {
                 s.sinceRender = 0;  // time spent paused must not advance movement scripts
                 return;
             }
@@ -524,10 +780,8 @@ namespace BeatCam {
             EndRecording(false);
             if (audioTap) Object::Destroy(audioTap);
             // Unity queues the texture releases behind our pending render-thread events.
-            for (auto& v : state->views) {
-                if (v.camera) Object::Destroy(v.camera->get_gameObject());
-                if (v.texture) Object::Destroy(v.texture.ptr());
-            }
+            state->outputPreview.reset();
+            for (auto& v : state->views) v.Release();
         });
         Level::relayerWalls = false;
         delete state;

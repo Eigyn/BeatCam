@@ -1,78 +1,235 @@
 #include "CameraStore.hpp"
 
+#include <algorithm>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
+#include <string_view>
 
 #include "Config.hpp"
+#include "JsonFile.hpp"
 #include "logging.hpp"
 
 namespace fs = std::filesystem;
 
 namespace BeatCam {
     namespace {
-        std::optional<std::string> ReadFile(fs::path const& path) {
-            std::ifstream in(path);
-            if (!in) return std::nullopt;
-            std::stringstream s;
-            s << in.rdbuf();
-            return s.str();
+        std::string selectedCustomScene;
+
+        fs::path CamerasDir() { return fs::path(DataDir()) / "Cameras"; }
+        fs::path CameraPath(std::string const& name) { return CamerasDir() / (name + ".json"); }
+        fs::path ScenesPath() { return fs::path(DataDir()) / "Scenes.json"; }
+
+        bool SafeComponent(std::string const& name) {
+            return !name.empty() && name.find_first_of("/\\") == std::string::npos &&
+                   name.find('\0') == std::string::npos;
         }
 
-        void WriteFile(fs::path const& path, std::string const& text) {
-            std::ofstream out(path);
-            out << text;
-            if (!out) ERROR("Could not write {}", path.string());
+        bool ValidNewName(std::string const& name) {
+            return SafeComponent(name) && name.size() <= 128 && name.front() != ' ' &&
+                   name.back() != ' ' && name.back() != '.' && name.find_first_of("<>:\"|?*") == std::string::npos &&
+                   std::ranges::none_of(name, [](unsigned char ch) { return ch < 32; });
+        }
+
+        bool Exists(fs::path const& path) {
+            std::error_code ec;
+            auto const status = fs::symlink_status(path, ec);
+            return fs::exists(status) || (ec && ec != std::errc::no_such_file_or_directory);
+        }
+
+        bool Remove(fs::path const& path) {
+            std::error_code ec;
+            if (fs::remove(path, ec)) return true;
+            ERROR("Could not remove {}: {}", path.string(), ec.message());
+            return false;
+        }
+
+        bool ReadObject(std::string const& text, rapidjson::Document& doc, fs::path const& path) {
+            doc.Parse(text.data(), text.size());
+            if (!doc.HasParseError() && doc.IsObject()) return true;
+            ERROR("Could not edit {}: expected a JSON object", path.string());
+            return false;
+        }
+
+        bool CameraReference(rapidjson::Value const& value, std::string const& name) {
+            return value.IsString() && std::string_view(value.GetString(), value.GetStringLength()) == name;
+        }
+
+        // Write scene references before removing the source, so readers always have a camera to resolve.
+        bool ChangeCameraFile(std::string const& name, std::string const& replacement) {
+            if (!SafeComponent(name)) return false;
+            auto const source = CameraPath(name);
+            auto original = JsonFile::Read(source);
+            auto const destination = CameraPath(replacement);
+            if (!original || (!replacement.empty() && (!ValidNewName(replacement) || Exists(destination)))) return false;
+
+            auto const scenesPath = ScenesPath();
+            auto scenes = JsonFile::Read(scenesPath);
+            rapidjson::Document doc;
+            if (scenes && !ReadObject(*scenes, doc, scenesPath)) return false;
+            if (!scenes && Exists(scenesPath)) return false;
+            bool changed = false;
+            if (scenes) {
+                for (auto section : {"scenes", "customScenes"}) {
+                    auto it = doc.FindMember(section);
+                    if (it == doc.MemberEnd() || !it->value.IsObject()) continue;
+                    for (auto& member : it->value.GetObject()) {
+                        if (!member.value.IsArray()) continue;
+                        auto array = member.value.GetArray();
+                        for (auto entry = array.Begin(); entry != array.End();) {
+                            if (!CameraReference(*entry, name)) {
+                                ++entry;
+                                continue;
+                            }
+                            changed = true;
+                            if (replacement.empty()) entry = array.Erase(entry);
+                            else {
+                                entry->SetString(replacement.data(), replacement.size(), doc.GetAllocator());
+                                ++entry;
+                            }
+                        }
+                    }
+                }
+            }
+
+            bool const rename = !replacement.empty();
+            if (rename && !JsonFile::Write(destination, *original)) return false;
+            if (changed && !JsonFile::Write(scenesPath, doc)) {
+                if (rename) Remove(destination);
+                return false;
+            }
+            if (Remove(source)) return true;
+            bool const restored = !changed || JsonFile::Write(scenesPath, *scenes);
+            if (rename && restored) Remove(destination);
+            return false;
+        }
+
+        bool EditScene(char const* section,
+                       std::function<bool(rapidjson::Value&, rapidjson::Document::AllocatorType&)> const& edit) {
+            auto const path = ScenesPath();
+            auto text = JsonFile::Read(path);
+            if (!text && Exists(path)) return false;
+            rapidjson::Document doc;
+            if (!ReadObject(text.value_or(DefaultScenesJson()), doc, path)) return false;
+            auto& allocator = doc.GetAllocator();
+            auto& group = JsonFile::Object(doc, section, allocator);
+            if (!edit(group, allocator)) return false;
+            return JsonFile::Write(path, doc);
         }
     }
 
     CameraSetup LoadCameraSetup() {
         CameraSetup setup;
-        fs::path const root = DataDir();
-        fs::path const camsDir = root / "Cameras";
+        auto const camsDir = CamerasDir();
+        auto const scenesPath = ScenesPath();
         std::error_code ec;
-        fs::create_directories(camsDir, ec);
-
-        auto loadCameras = [&] {
-            for (auto const& entry : fs::directory_iterator(camsDir, ec)) {
-                if (entry.path().extension() != ".json") continue;
-                auto text = ReadFile(entry.path());
-                std::string error;
-                auto cam = text ? ParseCamera(entry.path().stem().string(), *text, &error) : std::nullopt;
-                if (cam) {
-                    setup.cameras.push_back(std::move(*cam));
-                } else {
-                    ERROR("Skipping camera {}: {}", entry.path().filename().string(), text ? error : "unreadable");
-                }
-            }
-        };
-        loadCameras();
-        if (setup.cameras.empty()) {
-            WriteFile(camsDir / "Main.json", DefaultCameraJson());
-            INFO("No cameras; wrote the default Cameras/Main.json");
-            loadCameras();
+        bool const created = fs::create_directories(camsDir, ec);
+        if (created || (!Exists(scenesPath) && fs::is_empty(camsDir, ec)))
+            JsonFile::Write(CameraPath("Main"), DefaultCameraJson());
+        for (fs::directory_iterator it(camsDir, ec), end; !ec && it != end; it.increment(ec)) {
+            auto const& path = it->path();
+            if (path.extension() != ".json") continue;
+            auto text = JsonFile::Read(path);
+            std::string error;
+            auto cam = text ? ParseCamera(path.stem().string(), *text, &error) : std::nullopt;
+            if (cam) setup.cameras.push_back(std::move(*cam));
+            else ERROR("Skipping camera {}: {}", path.filename().string(), text ? error : "unreadable");
         }
+        if (ec) ERROR("Could not list {}: {}", camsDir.string(), ec.message());
+        std::ranges::sort(setup.cameras, {}, &CameraConfig::name);
 
-        fs::path const scenesPath = root / "Scenes.json";
-        auto scenesText = ReadFile(scenesPath);
-        if (!scenesText) {
-            scenesText = DefaultScenesJson();
-            WriteFile(scenesPath, *scenesText);
+        auto scenes = JsonFile::Read(scenesPath);
+        if (!scenes && !Exists(scenesPath)) {
+            scenes = DefaultScenesJson();
+            JsonFile::Write(scenesPath, *scenes);
         }
-        setup.scenes = ParseScenes(*scenesText);
+        if (scenes) setup.scenes = ParseScenes(*scenes);
 
         for (auto const& cam : setup.cameras) {
             for (auto const& name : cam.movement.scripts) {
-                if (setup.scripts.contains(name)) continue;
-                auto text = ReadFile(root / "MovementScripts" / (name + ".json"));
+                if (!SafeComponent(name) || setup.scripts.contains(name)) continue;
+                auto text = JsonFile::Read(fs::path(DataDir()) / "MovementScripts" / (name + ".json"));
                 auto script = text ? ParseMovementScript(*text) : std::nullopt;
-                if (script) {
-                    setup.scripts.emplace(name, std::move(*script));
-                } else {
-                    ERROR("Movement script {} (camera {}) is missing or unreadable", name, cam.name);
-                }
+                if (script) setup.scripts.emplace(name, std::move(*script));
+                else ERROR("Movement script {} (camera {}) is missing or unreadable", name, cam.name);
             }
         }
         return setup;
+    }
+
+    bool AddCamera(std::string const& name) {
+        if (!ValidNewName(name)) return false;
+        auto const path = CameraPath(name);
+        return !Exists(path) && JsonFile::Write(path, DefaultCameraJson());
+    }
+
+    bool RenameCamera(std::string const& name, std::string const& replacement) {
+        return name == replacement || (!replacement.empty() && ChangeCameraFile(name, replacement));
+    }
+
+    bool DeleteCamera(std::string const& name) { return ChangeCameraFile(name, ""); }
+
+    std::optional<CameraConfig> UpdateCamera(std::string const& name, std::function<void(CameraConfig&)> const& change) {
+        if (!SafeComponent(name)) return std::nullopt;
+        auto const path = CameraPath(name);
+        auto text = JsonFile::Read(path);
+        if (!text) return std::nullopt;
+        auto before = ParseCamera(name, *text, nullptr);
+        if (!before) return std::nullopt;
+        auto after = *before;
+        change(after);
+        auto edited = PatchCameraJson(*text, *before, after);
+        if (!edited || !JsonFile::Write(path, *edited)) return std::nullopt;
+        return after;
+    }
+
+    bool SetSceneCamera(bool custom, std::string const& scene, std::string const& camera, bool assigned) {
+        if (scene.empty() || !SafeComponent(camera) || (assigned && !Exists(CameraPath(camera)))) return false;
+        return EditScene(custom ? "customScenes" : "scenes", [&](auto& group, auto& allocator) {
+            auto entry = group.FindMember(scene.c_str());
+            if (entry == group.MemberEnd()) {
+                if (custom) return false;
+                JsonFile::Set(group, scene.c_str(), rapidjson::Value(rapidjson::kArrayType), allocator);
+                entry = group.FindMember(scene.c_str());
+            }
+            if (!entry->value.IsArray()) return false;
+            auto list = entry->value.GetArray();
+            for (auto it = list.Begin(); it != list.End();) {
+                if (!CameraReference(*it, camera)) ++it;
+                else if (assigned) return true;
+                else it = list.Erase(it);
+            }
+            if (assigned) list.PushBack(rapidjson::Value(camera.data(), camera.size(), allocator), allocator);
+            return true;
+        });
+    }
+
+    bool AddCustomScene(std::string const& name) {
+        if (!ValidNewName(name)) return false;
+        return EditScene("customScenes", [&](auto& group, auto& allocator) {
+            if (group.HasMember(name.c_str())) return false;
+            JsonFile::Set(group, name.c_str(), rapidjson::Value(rapidjson::kArrayType), allocator);
+            return true;
+        });
+    }
+
+    std::string const& SelectedCustomScene() { return selectedCustomScene; }
+    void SelectCustomScene(std::string name) { selectedCustomScene = std::move(name); }
+
+    std::vector<CameraConfig> CamerasFor(CameraSetup const& setup, std::vector<SceneType> const& candidates) {
+        std::vector<std::string> names;
+        for (auto const& camera : setup.cameras) names.push_back(camera.name);
+        auto select = [&](std::vector<std::string> const& wanted) {
+            std::vector<CameraConfig> cameras;
+            for (auto const& name : wanted) {
+                auto it = std::ranges::find(setup.cameras, name, &CameraConfig::name);
+                if (it != setup.cameras.end() && std::ranges::find(cameras, name, &CameraConfig::name) == cameras.end())
+                    cameras.push_back(*it);
+            }
+            return cameras;
+        };
+        auto active = setup.scenes.customScenes.find(selectedCustomScene);
+        auto cameras = active == setup.scenes.customScenes.end() ? std::vector<CameraConfig>{} : select(active->second);
+        if (cameras.empty()) cameras = select(ResolveCameras(setup.scenes, candidates, names));
+        std::ranges::stable_sort(cameras, {}, &CameraConfig::layer);
+        return cameras;
     }
 }
