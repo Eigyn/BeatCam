@@ -1,0 +1,296 @@
+#include "Recording.hpp"
+
+#include <android/native_window.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <ctime>
+#include <thread>
+
+#include "logging.hpp"
+
+namespace BeatCam {
+    namespace {
+        constexpr int32_t kColorFormatSurface = 0x7F000789;  // MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
+        constexpr int32_t kAacProfileLc = 2;
+        constexpr int kAudioBitrate = 128'000;
+        constexpr int64_t kAudioWaitNs = 3'000'000'000;   // give up on audio if no callback by then
+        constexpr int64_t kStopTimeoutNs = 5'000'000'000;  // finish the file even if an encoder never ends
+
+        int64_t MonotonicNs() {
+            timespec ts;
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            return int64_t(ts.tv_sec) * 1'000'000'000 + ts.tv_nsec;
+        }
+
+        AMediaCodec* CreateVideoEncoder(RecordingSettings const& s, ANativeWindow** window) {
+            AMediaCodec* codec = AMediaCodec_createEncoderByType("video/avc");
+            if (!codec) return nullptr;
+            AMediaFormat* f = AMediaFormat_new();
+            AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "video/avc");
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_WIDTH, s.width);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_HEIGHT, s.height);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_BIT_RATE, s.bitrate);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_FRAME_RATE, s.fps);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_I_FRAME_INTERVAL, 1);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_COLOR_FORMAT, kColorFormatSurface);
+            media_status_t st = AMediaCodec_configure(codec, f, nullptr, nullptr, AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
+            AMediaFormat_delete(f);
+            if (st == AMEDIA_OK) st = AMediaCodec_createInputSurface(codec, window);
+            if (st == AMEDIA_OK) st = AMediaCodec_start(codec);
+            if (st != AMEDIA_OK) {
+                ERROR("Video encoder setup failed ({}) for {}x{}@{}", (int)st, s.width, s.height, s.fps);
+                AMediaCodec_delete(codec);
+                return nullptr;
+            }
+            return codec;
+        }
+
+        AMediaCodec* CreateAudioEncoder(int sampleRate) {
+            AMediaCodec* codec = AMediaCodec_createEncoderByType("audio/mp4a-latm");
+            if (!codec) return nullptr;
+            AMediaFormat* f = AMediaFormat_new();
+            AMediaFormat_setString(f, AMEDIAFORMAT_KEY_MIME, "audio/mp4a-latm");
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_SAMPLE_RATE, sampleRate);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_BIT_RATE, kAudioBitrate);
+            AMediaFormat_setInt32(f, AMEDIAFORMAT_KEY_AAC_PROFILE, kAacProfileLc);
+            media_status_t st = AMediaCodec_configure(codec, f, nullptr, nullptr, AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
+            AMediaFormat_delete(f);
+            if (st == AMEDIA_OK) st = AMediaCodec_start(codec);
+            if (st != AMEDIA_OK) {
+                ERROR("Audio encoder setup failed ({}) at {} Hz", (int)st, sampleRate);
+                AMediaCodec_delete(codec);
+                return nullptr;
+            }
+            return codec;
+        }
+    }
+
+    std::shared_ptr<Recording> Recording::Start(RecordingSettings settings) {
+        std::shared_ptr<Recording> r(new Recording());
+        r->settings = std::move(settings);
+        auto& s = r->settings;
+
+        r->fd = open(s.path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        if (r->fd < 0) {
+            WARNING("Can't create {}: {}", s.path, strerror(errno));
+            return nullptr;
+        }
+        r->muxer = AMediaMuxer_new(r->fd, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
+        r->video = r->muxer ? CreateVideoEncoder(s, &r->window) : nullptr;
+        if (!r->video) {
+            ERROR("Recording not started: no muxer or video encoder");
+            return nullptr;  // the destructor removes the empty file
+        }
+        if (s.audio) {
+            r->audio = CreateAudioEncoder(s.sampleRate);
+            if (!r->audio) WARNING("Recording without audio: no AAC encoder");
+        }
+        r->acceptAudio = r->audio != nullptr;
+        r->startNs = MonotonicNs();
+
+        std::thread([r] { r->Run(); }).detach();
+        INFO("Recording {}x{}@{} {} kbps, audio {}, to {}", s.width, s.height, s.fps, s.bitrate / 1000,
+             r->audio ? "on" : "off", s.path);
+        return r;
+    }
+
+    Recording::~Recording() {
+        // Everything that could still touch the codecs or window (render commands, the
+        // worker) holds a reference, so this runs after all of them are done.
+        if (video) AMediaCodec_delete(video);
+        if (audio) AMediaCodec_delete(audio);
+        if (window) ANativeWindow_release(window);
+        if (videoTrack.format) AMediaFormat_delete(videoTrack.format);
+        if (audioTrack.format) AMediaFormat_delete(audioTrack.format);
+        if (muxer) AMediaMuxer_delete(muxer);
+        if (fd >= 0) {
+            close(fd);
+            if (!muxerStarted) unlink(settings.path.c_str());
+        }
+    }
+
+    int64_t Recording::ElapsedNs() const { return MonotonicNs() - startNs; }
+
+    void Recording::PushAudio(float const* samples, int frames, int channels) {
+        if (!acceptAudio || frames <= 0 || channels <= 0) return;
+        if (!audioSeen) {
+            audioStartUs = ElapsedNs() / 1000;
+            audioSeen = true;
+        }
+        std::lock_guard lock(audioMutex);
+        // Bound memory if the worker stalls: two seconds of stereo.
+        size_t const cap = size_t(settings.sampleRate) * 2 * 2;
+        if (audioQueue.size() > cap) return;
+        size_t const base = audioQueue.size();
+        audioQueue.resize(base + size_t(frames) * 2);
+        int16_t* out = audioQueue.data() + base;
+        for (int i = 0; i < frames; i++) {
+            float l = samples[i * channels];
+            float r = channels > 1 ? samples[i * channels + 1] : l;
+            out[i * 2] = int16_t(std::clamp(l, -1.0f, 1.0f) * 32767.0f);
+            out[i * 2 + 1] = int16_t(std::clamp(r, -1.0f, 1.0f) * 32767.0f);
+        }
+    }
+
+    void Recording::EndVideoInput() {
+        media_status_t st = AMediaCodec_signalEndOfInputStream(video);
+        if (st != AMEDIA_OK) WARNING("signalEndOfInputStream failed ({})", (int)st);
+    }
+
+    void Recording::Stop() { stopRequested = true; }
+
+    void Recording::Run() {
+        int64_t stopSeenNs = 0;
+        while (!(videoTrack.done && (!audio || audioTrack.done))) {
+            if (audio && !audioInputEnded) FeedAudio(stopRequested && videoTrack.done);
+            Drain(video, videoTrack, 10'000);
+            if (audio) Drain(audio, audioTrack, 0);
+
+            if (audio && !audioSeen && ElapsedNs() > kAudioWaitNs) DropAudio("S4: no OnAudioFilterRead callbacks");
+
+            if (stopRequested) {
+                int64_t now = MonotonicNs();
+                if (!stopSeenNs) stopSeenNs = now;
+                if (now - stopSeenNs > kStopTimeoutNs) {
+                    WARNING("Encoders did not finish within 5 s; closing the file anyway");
+                    break;
+                }
+            }
+        }
+        Finish();
+    }
+
+    void Recording::FeedAudio(bool endInput) {
+        {
+            std::lock_guard lock(audioMutex);
+            audioLocal.insert(audioLocal.end(), audioQueue.begin(), audioQueue.end());
+            audioQueue.clear();
+        }
+        while (!audioLocal.empty() || endInput) {
+            ssize_t idx = AMediaCodec_dequeueInputBuffer(audio, 0);
+            if (idx < 0) return;
+            size_t cap = 0;
+            uint8_t* buf = AMediaCodec_getInputBuffer(audio, idx, &cap);
+            size_t bytes = std::min(cap & ~size_t(3), audioLocal.size() * sizeof(int16_t));
+            memcpy(buf, audioLocal.data(), bytes);
+            int64_t ptsUs = audioStartUs + audioFramesQueued * 1'000'000 / settings.sampleRate;
+            bool last = endInput && bytes == audioLocal.size() * sizeof(int16_t);
+            AMediaCodec_queueInputBuffer(audio, idx, 0, bytes, ptsUs, last ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0);
+            audioFramesQueued += bytes / 4;
+            audioLocal.erase(audioLocal.begin(), audioLocal.begin() + bytes / sizeof(int16_t));
+            if (last) {
+                audioInputEnded = true;
+                acceptAudio = false;
+                return;
+            }
+        }
+    }
+
+    void Recording::DropAudio(char const* reason) {
+        WARNING("Recording video only: {}", reason);
+        acceptAudio = false;
+        AMediaCodec_stop(audio);
+        AMediaCodec_delete(audio);
+        audio = nullptr;
+        TryStartMuxer();
+    }
+
+    void Recording::Drain(AMediaCodec* codec, Track& track, int64_t timeoutUs) {
+        if (track.done) return;
+        AMediaCodecBufferInfo info;
+        while (true) {
+            ssize_t idx = AMediaCodec_dequeueOutputBuffer(codec, &info, timeoutUs);
+            timeoutUs = 0;
+            if (idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER) return;
+            if (idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
+            if (idx == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+                if (track.format) AMediaFormat_delete(track.format);
+                track.format = AMediaCodec_getOutputFormat(codec);
+                TryStartMuxer();
+                continue;
+            }
+            if (idx < 0) {
+                ERROR("dequeueOutputBuffer failed ({})", (int)idx);
+                track.done = true;
+                return;
+            }
+            size_t size = 0;
+            uint8_t* data = AMediaCodec_getOutputBuffer(codec, idx, &size);
+            // Codec config (SPS/PPS, AAC config) is already in the track format.
+            if (data && info.size > 0 && !(info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG)) Write(track, data, info);
+            AMediaCodec_releaseOutputBuffer(codec, idx, false);
+            if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
+                track.done = true;
+                return;
+            }
+        }
+    }
+
+    void Recording::TryStartMuxer() {
+        if (muxerStarted || !videoTrack.format || (audio && !audioTrack.format)) return;
+        videoTrack.index = AMediaMuxer_addTrack(muxer, videoTrack.format);
+        if (audio) audioTrack.index = AMediaMuxer_addTrack(muxer, audioTrack.format);
+        if (videoTrack.index < 0 || (audio && audioTrack.index < 0) || AMediaMuxer_start(muxer) != AMEDIA_OK) {
+            ERROR("Muxer failed to start; nothing will be saved");
+            stopRequested = true;
+            return;
+        }
+        muxerStarted = true;
+        for (auto& p : pending) {
+            if (p.track->index >= 0) AMediaMuxer_writeSampleData(muxer, p.track->index, p.data.data(), &p.info);
+        }
+        pending.clear();
+    }
+
+    void Recording::Write(Track& track, uint8_t const* data, AMediaCodecBufferInfo info) {
+        if (&track == &videoTrack) videoFrames++;
+        if (muxerStarted) {
+            AMediaMuxer_writeSampleData(muxer, track.index, data, &info);
+            return;
+        }
+        // Samples that arrive before both track formats are known.
+        PendingSample p{&track, std::vector<uint8_t>(data + info.offset, data + info.offset + info.size), info};
+        p.info.offset = 0;
+        pending.push_back(std::move(p));
+    }
+
+    void Recording::Finish() {
+        acceptAudio = false;
+        if (muxerStarted) {
+            AMediaMuxer_stop(muxer);
+            INFO("Saved {} ({} video frames, {:.1f} s, audio {})", settings.path, videoFrames, ElapsedNs() / 1e9,
+                 audio ? "on" : "off");
+        } else {
+            WARNING("Nothing was encoded; removing {}", settings.path);
+        }
+        AMediaMuxer_delete(muxer);
+        muxer = nullptr;
+        if (video) AMediaCodec_stop(video);
+        if (audio) AMediaCodec_stop(audio);
+        // fd, codecs and window are released by the destructor (see there).
+    }
+
+    namespace {
+        std::mutex targetMutex;
+        std::weak_ptr<Recording> target;  // guarded by targetMutex
+    }
+
+    void SetAudioTarget(std::shared_ptr<Recording> const& recording) {
+        std::lock_guard lock(targetMutex);
+        target = recording;
+    }
+
+    void PushAudioToTarget(float const* samples, int frames, int channels) {
+        std::shared_ptr<Recording> r;
+        {
+            std::lock_guard lock(targetMutex);
+            r = target.lock();
+        }
+        if (r) r->PushAudio(samples, frames, channels);
+    }
+}

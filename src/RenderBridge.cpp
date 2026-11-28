@@ -1,0 +1,194 @@
+#include "RenderBridge.hpp"
+
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
+
+#include <deque>
+#include <mutex>
+#include <unordered_map>
+
+#include "Recording.hpp"
+#include "UnityEngine/GL.hpp"
+#include "System/IntPtr.hpp"
+#include "logging.hpp"
+
+namespace BeatCam::RenderBridge {
+    namespace {
+        struct Command {
+            enum class Kind { Frame, End } kind;
+            std::shared_ptr<Recording> recording;
+            uint32_t texture = 0;
+            int64_t ptsNs = 0;
+        };
+
+        std::mutex queueMutex;
+        std::deque<Command> queue;  // guarded by queueMutex
+
+        // Render thread only.
+        struct {
+            bool initTried = false;
+            bool ready = false;
+            EGLDisplay display = EGL_NO_DISPLAY;
+            EGLConfig config = nullptr;
+            EGLContext context = EGL_NO_CONTEXT;
+            GLuint program = 0;
+            PFNEGLPRESENTATIONTIMEANDROIDPROC presentationTime = nullptr;
+            std::unordered_map<Recording*, EGLSurface> surfaces;
+        } gl;
+
+        char const* const kVertex = R"(#version 300 es
+out vec2 uv;
+void main() {
+    // One triangle that covers the viewport.
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    uv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+})";
+        char const* const kFragment = R"(#version 300 es
+precision mediump float;
+in vec2 uv;
+uniform sampler2D tex;
+out vec4 color;
+void main() { color = vec4(texture(tex, uv).rgb, 1.0); })";
+
+        GLuint Compile(GLenum type, char const* src) {
+            GLuint s = glCreateShader(type);
+            glShaderSource(s, 1, &src, nullptr);
+            glCompileShader(s);
+            GLint ok = 0;
+            glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+            if (!ok) {
+                char log[512] = {};
+                glGetShaderInfoLog(s, sizeof(log), nullptr, log);
+                ERROR("S2: shader compile failed: {}", log);
+            }
+            return s;
+        }
+
+        bool BuildProgram() {
+            GLuint vs = Compile(GL_VERTEX_SHADER, kVertex), fs = Compile(GL_FRAGMENT_SHADER, kFragment);
+            gl.program = glCreateProgram();
+            glAttachShader(gl.program, vs);
+            glAttachShader(gl.program, fs);
+            glLinkProgram(gl.program);
+            glDeleteShader(vs);
+            glDeleteShader(fs);
+            GLint ok = 0;
+            glGetProgramiv(gl.program, GL_LINK_STATUS, &ok);
+            if (!ok) ERROR("S2: program link failed");
+            return ok;
+        }
+
+        // Creates our own context in Unity's share group, so Unity's GL state is never touched.
+        bool Init() {
+            gl.initTried = true;
+            EGLContext unity = eglGetCurrentContext();
+            if (unity == EGL_NO_CONTEXT) {
+                ERROR("S2 FAIL: no current EGL context on Unity's render thread (is the game on Vulkan?)");
+                return false;
+            }
+            gl.display = eglGetCurrentDisplay();
+            INFO("S2: render thread GL: {} | {}", (char const*)glGetString(GL_RENDERER), (char const*)glGetString(GL_VERSION));
+
+            EGLint const attribs[] = {EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                                      EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR, EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                                      EGL_RECORDABLE_ANDROID, 1, EGL_NONE};
+            EGLint count = 0;
+            if (!eglChooseConfig(gl.display, attribs, &gl.config, 1, &count) || count < 1) {
+                ERROR("S2 FAIL: no recordable EGL config (0x{:x})", eglGetError());
+                return false;
+            }
+            EGLint const ctxAttribs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+            gl.context = eglCreateContext(gl.display, gl.config, unity, ctxAttribs);
+            if (gl.context == EGL_NO_CONTEXT) {
+                ERROR("S2 FAIL: eglCreateContext shared with Unity failed (0x{:x})", eglGetError());
+                return false;
+            }
+            gl.presentationTime = (PFNEGLPRESENTATIONTIMEANDROIDPROC)eglGetProcAddress("eglPresentationTimeANDROID");
+            INFO("S2: shared EGL context ready");
+            return true;
+        }
+
+        void DrawFrame(Command const& c) {
+            Recording* r = c.recording.get();
+            auto it = gl.surfaces.find(r);
+            if (it == gl.surfaces.end()) {
+                EGLint const none[] = {EGL_NONE};
+                EGLSurface s = eglCreateWindowSurface(gl.display, gl.config, r->InputWindow(), none);
+                if (s == EGL_NO_SURFACE) ERROR("S2 FAIL: encoder window surface (0x{:x})", eglGetError());
+                it = gl.surfaces.emplace(r, s).first;
+            }
+            EGLSurface surface = it->second;
+            if (surface == EGL_NO_SURFACE) return;
+
+            EGLContext prevContext = eglGetCurrentContext();
+            EGLSurface prevDraw = eglGetCurrentSurface(EGL_DRAW), prevRead = eglGetCurrentSurface(EGL_READ);
+            // Unity's camera render was queued in its own context; wait for it on the GPU.
+            GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+
+            if (!eglMakeCurrent(gl.display, surface, surface, gl.context)) {
+                ERROR("S2: eglMakeCurrent failed (0x{:x})", eglGetError());
+                glDeleteSync(fence);
+                return;
+            }
+            glWaitSync(fence, 0, GL_TIMEOUT_IGNORED);
+            glDeleteSync(fence);
+
+            if (gl.program || BuildProgram()) {
+                glViewport(0, 0, r->Width(), r->Height());
+                glDisable(GL_BLEND);
+                glDisable(GL_DEPTH_TEST);
+                glDisable(GL_CULL_FACE);
+                glUseProgram(gl.program);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, c.texture);
+                glUniform1i(glGetUniformLocation(gl.program, "tex"), 0);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                if (gl.presentationTime) gl.presentationTime(gl.display, surface, c.ptsNs);
+                eglSwapBuffers(gl.display, surface);
+            }
+            eglMakeCurrent(gl.display, prevDraw, prevRead, prevContext);
+        }
+
+        void EndRecording(Command const& c) {
+            auto it = gl.surfaces.find(c.recording.get());
+            if (it != gl.surfaces.end()) {
+                if (it->second != EGL_NO_SURFACE) eglDestroySurface(gl.display, it->second);
+                gl.surfaces.erase(it);
+            }
+            c.recording->EndVideoInput();
+        }
+
+        void OnRenderEvent(int) {
+            Command c;
+            {
+                std::lock_guard lock(queueMutex);
+                if (queue.empty()) return;
+                c = std::move(queue.front());
+                queue.pop_front();
+            }
+            if (!gl.initTried) gl.ready = Init();
+            if (c.kind == Command::Kind::End) {
+                EndRecording(c);
+            } else if (gl.ready) {
+                DrawFrame(c);
+            }
+        }
+
+        void Issue(Command c) {
+            {
+                std::lock_guard lock(queueMutex);
+                queue.push_back(std::move(c));
+            }
+            UnityEngine::GL::IssuePluginEvent(System::IntPtr(reinterpret_cast<void*>(&OnRenderEvent)), 0);
+        }
+    }
+
+    void QueueFrame(std::shared_ptr<Recording> const& recording, uint32_t glTexture, int64_t ptsNs) {
+        Issue({Command::Kind::Frame, recording, glTexture, ptsNs});
+    }
+
+    void QueueEnd(std::shared_ptr<Recording> const& recording) { Issue({Command::Kind::End, recording}); }
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Lauriethefish/QuestPatcher.QMod/main/QuestPatcher.QMod/Resources/qmod.schema.json",
+  "_QPVersion": "1.1.0",
+  "name": "${mod_name}",
+  "id": "${mod_id}",
+  "modloader": "Scotland2",
+  "author": "Eigyn",
+  "version": "${version}",
+  "packageId": "com.beatgames.beatsaber",
+  "packageVersion": "1.40.8_7379",
+  "description": "Spectator cameras for standalone Beat Saber, based on Camera2. Records a third-person view to MP4.",
+  "dependencies": [],
+  "modFiles": [],
+  "lateModFiles": ["${binary}"],
+  "libraryFiles": [],
+  "fileCopies": []
+}

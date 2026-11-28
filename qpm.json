@@ -1,0 +1,37 @@
+{
+  "$schema": "https://raw.githubusercontent.com/QuestPackageManager/QPM.Package/refs/heads/main/qpm.schema.json",
+  "version": "0.4.0",
+  "sharedDir": "shared",
+  "dependenciesDir": "extern",
+  "info": {
+    "name": "BeatCam",
+    "id": "beatcam",
+    "version": "0.0.1",
+    "url": "https://github.com/Eigyn/BeatCam",
+    "additionalData": {
+      "overrideSoName": "libbeatcam.so",
+      "cmake": true
+    }
+  },
+  "workspace": {
+    "scripts": {
+      "build": ["pwsh ./scripts/build.ps1"],
+      "clean": ["pwsh ./scripts/build.ps1 -clean"],
+      "copy": ["pwsh ./scripts/build.ps1", "pwsh ./scripts/copy.ps1"],
+      "log": ["pwsh ./scripts/log.ps1"],
+      "qmod": ["pwsh ./scripts/build.ps1", "qpm qmod manifest", "qpm qmod zip"]
+    },
+    "ndk": "^27.2.12479018",
+    "qmodIncludeDirs": ["./build", "./extern/libs"],
+    "qmodIncludeFiles": [],
+    "qmodOutput": "BeatCam.qmod"
+  },
+  "dependencies": [
+    { "id": "libil2cpp", "versionRange": "^0.4.0", "additionalData": {} },
+    { "id": "beatsaber-hook", "versionRange": "^6.4.2", "additionalData": {} },
+    { "id": "bs-cordl", "versionRange": "^4008.0.0", "additionalData": {} },
+    { "id": "custom-types", "versionRange": "=0.18.3", "additionalData": {} },
+    { "id": "scotland2", "versionRange": "^0.1.6", "additionalData": { "includeQmod": false, "private": true } },
+    { "id": "paper2_scotland2", "versionRange": "=4.6.4", "additionalData": { "private": true } }
+  ]
+}
