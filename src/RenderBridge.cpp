@@ -7,6 +7,7 @@
 #include <deque>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "Recording.hpp"
 #include "UnityEngine/GL.hpp"
@@ -18,7 +19,7 @@ namespace BeatCam::RenderBridge {
         struct Command {
             enum class Kind { Frame, End } kind;
             std::shared_ptr<Recording> recording;
-            uint32_t texture = 0;
+            std::vector<FrameLayer> layers;
             int64_t ptsNs = 0;
         };
 
@@ -34,8 +35,7 @@ namespace BeatCam::RenderBridge {
             EGLContext context = EGL_NO_CONTEXT;
             EGLContext unityContext = EGL_NO_CONTEXT;  // the one ours shares objects with
             GLuint program = 0;
-            GLuint checkedTexture = 0;
-            bool encodeSrgb = false;
+            std::unordered_map<GLuint, bool> srgbTextures;  // texture -> needs sRGB encoding
             PFNEGLPRESENTATIONTIMEANDROIDPROC presentationTime = nullptr;
             std::unordered_map<Recording*, EGLSurface> surfaces;
         } gl;
@@ -150,20 +150,28 @@ void main() {
                 glDisable(GL_BLEND);
                 glDisable(GL_DEPTH_TEST);
                 glDisable(GL_CULL_FACE);
+                glDisable(GL_SCISSOR_TEST);
+                glClearColor(0, 0, 0, 1);
+                glClear(GL_COLOR_BUFFER_BIT);
                 glUseProgram(gl.program);
                 glActiveTexture(GL_TEXTURE0);
-                glBindTexture(GL_TEXTURE_2D, c.texture);
-                if (c.texture != gl.checkedTexture) {
-                    // Unity picks the texture format from the project's color space, so ask GL.
-                    GLint format = 0;
-                    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
-                    gl.encodeSrgb = format == GL_SRGB8_ALPHA8 || format == GL_SRGB8;
-                    gl.checkedTexture = c.texture;
-                    INFO("Spectator texture format 0x{:x}, sRGB encode {}", format, gl.encodeSrgb);
-                }
                 glUniform1i(glGetUniformLocation(gl.program, "tex"), 0);
-                glUniform1i(glGetUniformLocation(gl.program, "encodeSrgb"), gl.encodeSrgb);
-                glDrawArrays(GL_TRIANGLES, 0, 3);
+                GLint const encodeLocation = glGetUniformLocation(gl.program, "encodeSrgb");
+                // Each camera has its own texture; place them like Camera2's screen layout. A
+                // viewport may reach past the frame, which crops that camera as Camera2 does.
+                for (auto const& layer : c.layers) {
+                    glBindTexture(GL_TEXTURE_2D, layer.texture);
+                    auto known = gl.srgbTextures.find(layer.texture);
+                    if (known == gl.srgbTextures.end()) {
+                        // Unity picks the texture format from the project's color space, so ask GL.
+                        GLint format = 0;
+                        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
+                        known = gl.srgbTextures.emplace(layer.texture, format == GL_SRGB8_ALPHA8 || format == GL_SRGB8).first;
+                    }
+                    glUniform1i(encodeLocation, known->second);
+                    glViewport(layer.x, layer.y, layer.width, layer.height);
+                    glDrawArrays(GL_TRIANGLES, 0, 3);
+                }
                 glBindTexture(GL_TEXTURE_2D, 0);
                 if (gl.presentationTime) gl.presentationTime(gl.display, surface, c.ptsNs);
                 eglSwapBuffers(gl.display, surface);
@@ -194,7 +202,7 @@ void main() {
                 eglDestroyContext(gl.display, gl.context);
                 gl.context = EGL_NO_CONTEXT;
                 gl.program = 0;
-                gl.checkedTexture = 0;
+                gl.srgbTextures.clear();
                 gl.initTried = false;
             }
             if (!gl.initTried) gl.ready = Init();
@@ -214,8 +222,8 @@ void main() {
         }
     }
 
-    void QueueFrame(std::shared_ptr<Recording> const& recording, uint32_t glTexture, int64_t ptsNs) {
-        Issue({Command::Kind::Frame, recording, glTexture, ptsNs});
+    void QueueFrame(std::shared_ptr<Recording> const& recording, std::vector<FrameLayer> layers, int64_t ptsNs) {
+        Issue({Command::Kind::Frame, recording, std::move(layers), ptsNs});
     }
 
     void QueueEnd(std::shared_ptr<Recording> const& recording) { Issue({Command::Kind::End, recording}); }

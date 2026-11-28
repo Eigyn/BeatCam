@@ -1,7 +1,17 @@
+#include "CullingMask.hpp"
 #include "GlobalNamespace/AudioTimeSyncController.hpp"
+#include "GlobalNamespace/BeatmapCharacteristicSO.hpp"
+#include "GlobalNamespace/BeatmapKey.hpp"
+#include "GlobalNamespace/GameplayCoreInstaller.hpp"
+#include "GlobalNamespace/GameplayCoreSceneSetupData.hpp"
+#include "GlobalNamespace/ParametricBoxFakeGlowController.hpp"
+#include "GlobalNamespace/StretchableObstacle.hpp"
+#include "Level.hpp"
 #include "Settings.hpp"
 #include "SpectatorCamera.hpp"
+#include "UnityEngine/Color.hpp"
 #include "UnityEngine/GameObject.hpp"
+#include "UnityEngine/Transform.hpp"
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
 #include "custom-types/shared/register.hpp"
@@ -19,6 +29,26 @@ MAKE_HOOK_MATCH(AudioTimeSyncController_StartSong, &GlobalNamespace::AudioTimeSy
     BeatCam::SpectatorCamera::AttachTo(self);
 }
 
+// Runs before StartSong for every level; records what the scene choice needs.
+MAKE_HOOK_MATCH(GameplayCoreInstaller_InstallBindings, &GlobalNamespace::GameplayCoreInstaller::InstallBindings, void,
+                GlobalNamespace::GameplayCoreInstaller* self) {
+    GameplayCoreInstaller_InstallBindings(self);
+    BeatCam::Level::is360 = false;
+    if (auto data = self->_sceneSetupData)
+        if (auto characteristic = data->beatmapKey.beatmapCharacteristic) BeatCam::Level::is360 = characteristic->get_containsRotationEvents();
+}
+
+// Ported from Camera2 HarmonyPatches/TransparentWalls.cs (MIT): wall glow and core on their own
+// layers, so a camera can show walls as frames only or not at all.
+MAKE_HOOK_MATCH(StretchableObstacle_SetAllProperties, &GlobalNamespace::StretchableObstacle::SetAllProperties, void,
+                GlobalNamespace::StretchableObstacle* self, float width, float height, float length, UnityEngine::Color color,
+                float manualUvOffset) {
+    StretchableObstacle_SetAllProperties(self, width, height, length, color, manualUvOffset);
+    if (!BeatCam::Level::relayerWalls || !self->_obstacleCore) return;
+    if (auto glow = self->_obstacleFakeGlow; glow && glow->get_enabled()) glow->get_gameObject()->set_layer(BeatCam::Layer::Walls);
+    self->_obstacleCore->get_gameObject()->set_layer(BeatCam::Layer::WallTextures);
+}
+
 // Called very early by scotland2, before il2cpp is usable.
 MOD_EXPORT_FUNC void setup(CModInfo* info) noexcept {
     *info = modInfo.to_c();
@@ -32,6 +62,8 @@ MOD_EXPORT_FUNC void late_load() noexcept {
     // beatsaber-hook 6 (1.40.8) takes the logger by non-const reference.
     static auto hookLogger = Paper::ConstLoggerContext(MOD_ID);
     INSTALL_HOOK(hookLogger, AudioTimeSyncController_StartSong);
+    INSTALL_HOOK(hookLogger, GameplayCoreInstaller_InstallBindings);
+    INSTALL_HOOK(hookLogger, StretchableObstacle_SetAllProperties);
     BeatCam::Settings::Register();
     INFO("BeatCam loaded, version {}", VERSION);
 }

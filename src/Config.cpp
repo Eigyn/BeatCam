@@ -27,22 +27,11 @@ namespace BeatCam {
         void ReadNumber(rapidjson::Value const& v, char const* key, T& out, T lo, T hi) {
             if (v.HasMember(key) && v[key].IsNumber()) out = std::clamp(static_cast<T>(v[key].GetDouble()), lo, hi);
         }
-
-        void ReadVec3(rapidjson::Value const& v, char const* key, float (&out)[3]) {
-            if (!v.HasMember(key) || !v[key].IsArray() || v[key].Size() != 3) return;
-            for (int i = 0; i < 3; i++)
-                if (v[key][i].IsNumber()) out[i] = v[key][i].GetFloat();
-        }
     }
 
     void SaveConfig(Config const& c) {
         rapidjson::Document doc(rapidjson::kObjectType);
         auto& a = doc.GetAllocator();
-        auto vec3 = [&](float const (&v)[3]) {
-            rapidjson::Value arr(rapidjson::kArrayType);
-            for (float f : v) arr.PushBack(f, a);
-            return arr;
-        };
         doc.AddMember("enabled", c.enabled, a);
         doc.AddMember("renderEnabled", c.renderEnabled, a);
         doc.AddMember("audio", c.audio, a);
@@ -50,9 +39,6 @@ namespace BeatCam {
         doc.AddMember("height", c.height, a);
         doc.AddMember("fps", c.fps, a);
         doc.AddMember("bitrate", c.bitrate, a);
-        doc.AddMember("fov", c.fov, a);
-        doc.AddMember("position", vec3(c.position), a);
-        doc.AddMember("rotation", vec3(c.rotation), a);
         doc.AddMember("outputDir", rapidjson::Value(c.outputDir.c_str(), a), a);
 
         rapidjson::StringBuffer buf;
@@ -105,9 +91,6 @@ namespace BeatCam {
         ReadNumber(doc, "height", c.height, 240, 1440);
         ReadNumber(doc, "fps", c.fps, 1, 72);
         ReadNumber(doc, "bitrate", c.bitrate, 1'000'000, 40'000'000);
-        ReadNumber(doc, "fov", c.fov, 10.0f, 150.0f);
-        ReadVec3(doc, "position", c.position);
-        ReadVec3(doc, "rotation", c.rotation);
         if (doc.HasMember("outputDir") && doc["outputDir"].IsString()) c.outputDir = doc["outputDir"].GetString();
 
         // H.264 encoders want sizes in whole macroblocks.

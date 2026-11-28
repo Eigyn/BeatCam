@@ -1,0 +1,171 @@
+// Plain C++ logic tests. Built for Android and run on the Quest: scripts/test.ps1
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+#include "CameraConfig.hpp"
+#include "CullingMask.hpp"
+#include "MediaClock.hpp"
+#include "MovementScript.hpp"
+#include "Scenes.hpp"
+
+using namespace BeatCam;
+
+static int failures = 0;
+static void Check(bool ok, char const* what) {
+    if (!ok) {
+        std::printf("FAIL: %s\n", what);
+        failures++;
+    }
+}
+static bool Near(float a, float b) { return std::abs(a - b) < 1e-4f; }
+
+static void MediaClockTests() {
+    MediaClock c;
+    c.Start(1000);
+    Check(c.Elapsed(1500) == 500, "clock runs from start");
+    c.Pause(2000);
+    Check(c.Elapsed(9000) == 1000, "clock stands still while paused");
+    c.Pause(3000);  // a second pause must not move the pause point
+    c.Resume(5000);
+    Check(c.Elapsed(6000) == 2000, "clock resumes where it paused");
+    c.Resume(7000);  // resume without pause is ignored
+    Check(c.Elapsed(7000) == 3000, "clock ignores resume while running");
+    c.Pause(8000);
+    c.Resume(8500);
+    Check(c.Elapsed(9000) == 4500, "clock adds up several pauses");
+    c.Start(0);
+    Check(!c.Paused() && c.Elapsed(10) == 10, "clock restart clears pauses");
+}
+
+// A camera file as Camera2 on PC writes it (trimmed), including settings BeatCam ignores.
+static char const* const kCamera2Json = R"({
+  "type": "Positionable",
+  "worldCamVisibility": "HiddenWhilePlaying",
+  "FOV": 75.0,
+  "layer": 3,
+  "antiAliasing": 2,
+  "renderScale": 1.3,
+  "orthographic": false,
+  "farZ": 1000.0,
+  "nearZ": 0.02,
+  "visibleObjects": { "Walls": "Transparent", "Debris": false, "UI": true, "Avatar": true, "Floor": true,
+                      "CutParticles": true, "Notes": "ForceCustomNotes", "EverythingElse": true, "Sabers": true },
+  "viewRect": { "x": 0.7, "y": 0.0, "width": 0.3, "height": 0.3, "locked": false },
+  "Smoothfollow": { "position": 6.0, "rotation": 3.0, "pivotingOffset": false,
+                    "limits": { "pos_x": "-Infinity:Infinity", "rot_z": "0:0", "pos_y": "1:" } },
+  "Follow360": { "enabled": false, "smoothing": 5.0 },
+  "VMCProtocol": { "mode": "Disabled" },
+  "targetPos": { "x": 1.5, "y": 1.2, "z": -2.0 },
+  "targetRot": { "x": 10.0, "y": -30.0, "z": 0.0 },
+  "MovementScript": { "scriptList": ["orbit", "sweep"], "fromOrigin": false, "enableInMenu": false }
+})";
+
+static void CameraConfigTests() {
+    std::string error;
+    auto c = ParseCamera("Side", kCamera2Json, &error);
+    Check(c.has_value(), "Camera2 file parses");
+    if (!c) return;
+    Check(c->name == "Side" && c->type == CameraType::Positionable, "name and type");
+    Check(Near(c->fov, 75) && c->layer == 3 && Near(c->nearZ, 0.02f), "fov, layer, near plane");
+    Check(Near(c->farZ, 5000), "far plane of 1000+ becomes 5000, as in Camera2");
+    Check(c->visible.walls == WallVisibility::Transparent && !c->visible.debris, "walls and debris");
+    Check(c->visible.avatar == AvatarVisibility::Visible, "old bool avatar setting reads as Visible");
+    Check(c->visible.notes == NoteVisibility::ForceCustomNotes, "note visibility by name");
+    Check(Near(c->viewRect.x, 0.7f) && Near(c->viewRect.width, 0.3f), "view rect");
+    Check(Near(c->smoothFollow.position, 6) && !c->smoothFollow.pivotingOffset, "smooth follow");
+    Check(!c->smoothFollow.posX.IsSet(), "infinite bounds are unset");
+    Check(c->smoothFollow.rotZ.IsSet() && Near(c->smoothFollow.rotZ.min, 0) && Near(c->smoothFollow.rotZ.max, 0), "0:0 bounds");
+    Check(Near(c->smoothFollow.posY.min, 1) && std::isinf(c->smoothFollow.posY.max), "open upper bound");
+    Check(!c->follow360.enabled && Near(c->follow360.smoothing, 5), "follow 360");
+    Check(Near(c->targetPos[0], 1.5f) && Near(c->targetRot[1], -30), "target pose");
+    Check(c->movement.scripts.size() == 2 && !c->movement.fromOrigin, "movement scripts");
+
+    auto defaults = ParseCamera("Empty", "{}", &error);
+    Check(defaults && defaults->type == CameraType::FirstPerson && Near(defaults->fov, 90), "Camera2 defaults");
+    Check(!ParseCamera("Bad", "[1,2]", &error).has_value(), "non-object rejected");
+    auto def = ParseCamera("Main", DefaultCameraJson(), &error);
+    Check(def && def->type == CameraType::Positionable && Near(def->targetPos[2], -2.8f), "BeatCam default camera parses");
+    Check(ParseCamera("Num", R"({"type": 2})", &error)->type == CameraType::Positionable, "numeric enum");
+}
+
+static void SceneTests() {
+    std::vector<std::string> const cams = {"Main", "Side", "Top"};
+    auto none = ParseScenes("{}");
+    Check(ResolveCameras(none, {SceneType::Playing, SceneType::Menu}, cams) == cams, "no Scenes.json: every camera");
+
+    auto def = ParseScenes(DefaultScenesJson());
+    Check(def.scenes.size() == std::size(kSceneNames), "default Scenes.json lists every scene");
+    Check(ResolveCameras(def, {SceneType::Playing, SceneType::Menu}, cams) == cams, "empty scenes: every camera");
+
+    auto s = ParseScenes(R"({"scenes": {"Menu": ["Main"], "Playing": ["Side", "Gone"], "Playing360": ["Gone"]},
+                            "customScenes": {"Wide": ["Top"]}})");
+    Check(ResolveCameras(s, {SceneType::Playing, SceneType::Menu}, cams) == std::vector<std::string>{"Side"}, "Playing list, missing camera skipped");
+    Check(ResolveCameras(s, {SceneType::Playing360, SceneType::Playing, SceneType::Menu}, cams) == std::vector<std::string>{"Side"},
+          "360 list without existing cameras falls through to Playing");
+    Check(ResolveCameras(s, {SceneType::Replay, SceneType::Menu}, cams) == std::vector<std::string>{"Main"}, "falls back to Menu");
+    Check(s.customScenes.at("Wide") == std::vector<std::string>{"Top"}, "custom scenes parse");
+}
+
+static void MovementTests() {
+    Check(Near(EaseInOutCubic01(0), 0) && Near(EaseInOutCubic01(0.5f), 0.5f) && Near(EaseInOutCubic01(1), 1), "easing ends and middle");
+    Check(EaseInOutCubic01(0.25f) < 0.25f && EaseInOutCubic01(0.75f) > 0.75f, "easing is slow at both ends");
+
+    auto s = ParseMovementScript(R"({"syncToSong": false, "loop": true, "frames": [
+        {"position": {"x": 0, "y": 1, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}, "duration": 0, "holdTime": 1},
+        {"position": {"x": 2, "y": 1, "z": 0}, "rotation": {"x": 0, "y": 90, "z": 0}, "FOV": 60, "duration": 2, "holdTime": 1, "transition": "Eased"}
+    ]})");
+    Check(s && s->frames.size() == 2 && Near(s->duration, 4), "Camera2 script timing");
+    if (!s) return;
+    Check(Near(s->frames[1].startTime, 1) && Near(s->frames[1].transitionEndTime, 3), "frame start and end");
+
+    MovementPlayer p(&*s);
+    int reached = -1;
+    auto onReached = [&](int i) { reached = i; };
+    auto a = p.Update(0.5f, std::nullopt, onReached);
+    Check(!a && reached == 0, "holding the first frame");
+    a = p.Update(1.5f, std::nullopt, onReached);  // t = 2: halfway into frame 1
+    Check(a && a->first == 1 && Near(a->second, 0.5f), "halfway through an eased transition");
+    a = p.Update(1.5f, std::nullopt, onReached);  // t = 3.5: holding frame 1
+    Check(!a && reached == 1, "frame 1 reached");
+    reached = -1;
+    a = p.Update(1.0f, std::nullopt, onReached);  // t = 4.5 loops to 0.5
+    Check(!a && reached == 0, "loops back to the start");
+
+    auto cp = ParseMovementScript(R"({"ActiveInPauseMenu": "true", "Movements": [
+        {"StartPos": {"x": "0", "y": "1", "z": "0", "FOV": "70"}, "StartRot": {"x": 0, "y": 0, "z": 0},
+         "EndPos": {"x": 1, "y": 1, "z": 0}, "EndRot": {"x": 0, "y": 45, "z": 0}, "Duration": 2, "Delay": 1, "EaseTransition": "true"}
+    ]})");
+    Check(cp && cp->frames.size() == 2 && !cp->syncToSong, "CameraPlus script converts to two frames");
+    if (cp) Check(Near(cp->frames[0].fov, 70) && cp->frames[1].eased && Near(cp->duration, 3), "CameraPlus fields");
+    Check(!ParseMovementScript(R"({"frames": []})").has_value(), "script without frames rejected");
+}
+
+static void CullingMaskTests() {
+    int const everything = 0x7fffffff;
+    CameraConfig all;
+    all.type = CameraType::Positionable;
+    int m = BuildCullingMask(everything, all);
+    Check((m & Bit(Layer::Walls)) && (m & Bit(Layer::WallTextures)) && (m & Bit(Layer::Notes)), "all visible");
+    Check((m & Bit(Layer::ThirdPerson)) && !(m & Bit(Layer::FirstPerson)), "third-person avatar on a positionable camera");
+    Check(!(m & Bit(Layer::HmdOnly)) && (m & Bit(Layer::DesktopOnly)), "HMD-only hidden, spectator-only shown");
+
+    CameraConfig fp;
+    fp.visible.walls = WallVisibility::Transparent;
+    fp.visible.everythingElse = false;
+    fp.visible.ui = false;
+    m = BuildCullingMask(everything, fp);
+    Check((m & Bit(Layer::Walls)) && !(m & Bit(Layer::WallTextures)), "transparent walls show frames only");
+    Check((m & Bit(Layer::FirstPerson)) && !(m & Bit(Layer::ThirdPerson)), "first-person avatar on a first-person camera");
+    Check(!(m & Bit(Layer::UI)) && !(m & Bit(0)), "UI and everything else off");
+}
+
+int main() {
+    MediaClockTests();
+    CameraConfigTests();
+    SceneTests();
+    MovementTests();
+    CullingMaskTests();
+    std::printf(failures ? "%d failed\n" : "all passed\n", failures);
+    return failures ? 1 : 0;
+}

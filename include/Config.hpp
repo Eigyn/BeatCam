@@ -3,7 +3,8 @@
 #include <string>
 
 namespace BeatCam {
-    // BeatCam.json in the mod data folder. Read fresh at every song start, so it can be
+    // BeatCam.json in the mod data folder: output and recording settings (cameras are in
+    // Cameras/, see CameraStore). Read fresh at every song start, so it can be
     // edited over adb between songs.
     struct Config {
         bool enabled = true;
@@ -14,9 +15,6 @@ namespace BeatCam {
         int height = 720;
         int fps = 30;
         int bitrate = 8'000'000;
-        float fov = 70.0f;
-        float position[3] = {0.0f, 1.8f, -2.8f};
-        float rotation[3] = {12.0f, 0.0f, 0.0f};
         std::string outputDir = "/sdcard/Oculus/VideoShots";
     };
 

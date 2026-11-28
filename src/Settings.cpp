@@ -22,8 +22,10 @@ namespace BeatCam::Settings {
             auto container = BSML::Lite::CreateScrollableSettingsContainer(self->get_transform());
             BSML::Lite::CreateToggle(container, "Record songs", c.enabled, [](bool v) { Update([v](Config& c) { c.enabled = v; }); });
             BSML::Lite::CreateToggle(container, "Record game audio", c.audio, [](bool v) { Update([v](Config& c) { c.audio = v; }); });
-            BSML::Lite::CreateText(container, "Each song is recorded from a third-person camera to " + c.outputDir +
-                                                  ". Other settings are in Mods/BeatCam/BeatCam.json.", 3.0f);
+            BSML::Lite::CreateText(container, "Each song is recorded to " + c.outputDir +
+                                                  ". Cameras are in Mods/BeatCam/Cameras, in Camera2's format; Camera2 PC"
+                                                  " camera, scene and movement script files can be copied there as they are.",
+                                   3.0f);
         }
     }
 

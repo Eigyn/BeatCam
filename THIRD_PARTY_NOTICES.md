@@ -6,7 +6,14 @@ BeatCam ports logic from [CS_BeatSaber_Camera2](https://github.com/kinsi55/CS_Be
 
 | Camera2 file | Adopted in BeatCam | What |
 |---|---|---|
-| `Behaviours/Cam.cs` (`Init`, `CameraBehavioursToDestroy`) | `src/SpectatorCamera.cpp` (`Init`) | Cloning the main camera, removing its children and the components that make it follow the HMD, and switching the clone to a mono RenderTexture camera |
+| `Behaviours/Cam.cs` (`Init`, `CameraBehavioursToDestroy`, `UpdateRenderTextureAndView`) | `src/SpectatorCamera.cpp` (`CloneHeadCamera`, `CreateTexture`) | Cloning the main camera, removing its children and the components that make it follow the HMD, switching the clone to a mono RenderTexture camera, and sizing each camera's texture from its view rect |
+| `Configuration/CameraSettings.cs`, `Configuration/CameraBoundsConfig.cs`, `Utils/JsonConverters.cs` | `include/CameraConfig.hpp`, `src/CameraConfig.cpp` | Camera JSON fields, defaults and enum/bool handling, and the `min:max` bounds format |
+| `Configuration/CameraSettings.cs` (`ApplyLayerBitmask`), `Utils/VisibilityMasks.cs` | `include/CullingMask.hpp` | Game layer numbers and the culling-mask builder |
+| `Configuration/SceneSettings.cs`, `Managers/ScenesManager.cs` | `include/Scenes.hpp`, `src/Scenes.cpp` | Scene names and the camera-per-scene selection |
+| `Configuration/MovementScript.cs`, `Middlewares/MovementScriptProcessor.cs`, `Utils/Easings.cs` | `include/MovementScript.hpp`, `src/MovementScript.cpp`, `src/SpectatorCamera.cpp` | Movement script format, CameraPlus conversion, keyframe playback and easing |
+| `Middlewares/Smoothfollow.cs`, `Middlewares/Follow360.cs`, `Utils/TransformChain.cs` | `src/SpectatorCamera.cpp` (`UpdateView` and helpers) | First-person smoothing and limits, 360 follow, and the order camera offsets are applied in |
+| `HarmonyPatches/TransparentWalls.cs` | `src/main.cpp` | Moving wall parts to their own layers for transparent or hidden walls |
+| `Utils/GameScenes.cs` (`SongStarted`) | `src/SpectatorCamera.cpp` (`MovePlatformToItsLayer`) | Moving the platform outline to the floor layer |
 
 ```
 MIT License
