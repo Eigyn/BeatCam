@@ -409,6 +409,12 @@ namespace BeatCam {
             if (!scripts.empty() && cfg.type != CameraType::FirstPerson) {
                 v.script = scripts[std::uniform_int_distribution<size_t>(0, scripts.size() - 1)(random)];
                 v.player.emplace(v.script);
+                // Start on the first keyframe, not the origin: Camera2's camera outlives songs, so
+                // in practice it already sits where the script ended, which is the start pose.
+                auto const& first = v.script->frames.front();
+                v.lastPos = v.scriptPos = Vec(first.position);
+                v.lastRot = v.scriptRot = Euler(first.rotation);
+                if (first.fov > 0) v.fov = v.lastFov = first.fov;
             }
             list += cfg.name + (v.script ? " (scripted) " : " ");
             s.views.push_back(std::move(v));
