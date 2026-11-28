@@ -10,6 +10,8 @@
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaMuxer.h>
 
+#include "MediaClock.hpp"
+
 struct ANativeWindow;
 
 namespace BeatCam {
@@ -36,15 +38,20 @@ namespace BeatCam {
         int Width() const { return settings.width; }
         int Height() const { return settings.height; }
         std::string const& Path() const { return settings.path; }
-        // Nanoseconds since Start, on CLOCK_MONOTONIC (the clock MediaCodec timestamps use).
-        int64_t ElapsedNs() const;
+        // Nanoseconds of recorded time since Start (paused time excluded).
+        int64_t ElapsedNs();
+        // Main thread. While paused, audio is dropped and the clock stands still, so the
+        // file continues seamlessly on resume. The caller stops submitting frames.
+        void SetPaused(bool paused);
 
         // Audio thread. Interleaved floats; kept as 16-bit stereo.
         void PushAudio(float const* samples, int frames, int channels);
-        // Render thread, after the last frame was swapped into InputWindow().
+        // After the last frame was swapped into InputWindow(). Safe to call more than once.
         void EndVideoInput();
         // Main thread. The worker finishes the file once the video input has ended.
-        void Stop();
+        // immediate: end the video input now instead of waiting for the render thread,
+        // for when the app may be killed before Unity renders again.
+        void Stop(bool immediate = false);
 
        private:
         struct Track {
@@ -65,10 +72,12 @@ namespace BeatCam {
         void DropAudio(char const* reason);
         void TryStartMuxer();
         void Write(Track& track, uint8_t const* data, AMediaCodecBufferInfo info);
+        void WriteToMuxer(Track& track, uint8_t const* data, AMediaCodecBufferInfo const& info);
         void Finish();
 
         RecordingSettings settings{};
-        int64_t startNs = 0;
+        std::mutex clockMutex;
+        MediaClock clock;  // guarded by clockMutex
         int fd = -1;
         AMediaMuxer* muxer = nullptr;
         AMediaCodec* video = nullptr;
@@ -76,10 +85,14 @@ namespace BeatCam {
         ANativeWindow* window = nullptr;
         Track videoTrack, audioTrack;
         bool muxerStarted = false;
+        bool muxerFailed = false;
+        bool writeFailed = false;
         std::vector<PendingSample> pending;
         int64_t videoFrames = 0;
 
         std::atomic<bool> stopRequested = false;
+        std::atomic<bool> videoInputEnded = false;
+        std::atomic<bool> paused = false;
         std::atomic<bool> acceptAudio = false;
         std::atomic<bool> audioSeen = false;
         std::atomic<int64_t> audioStartUs = 0;

@@ -2,6 +2,7 @@
 
 #include <android/native_window.h>
 #include <fcntl.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -19,6 +20,7 @@ namespace BeatCam {
         constexpr int kAudioBitrate = 128'000;
         constexpr int64_t kAudioWaitNs = 3'000'000'000;   // give up on audio if no callback by then
         constexpr int64_t kStopTimeoutNs = 5'000'000'000;  // finish the file even if an encoder never ends
+        constexpr uint64_t kMinFreeBytes = 500ull << 20;    // don't start a recording that would fill the storage
 
         int64_t MonotonicNs() {
             timespec ts;
@@ -75,6 +77,12 @@ namespace BeatCam {
         r->settings = std::move(settings);
         auto& s = r->settings;
 
+        std::string const dir = s.path.substr(0, s.path.find_last_of('/'));
+        struct statvfs fs{};
+        if (statvfs(dir.c_str(), &fs) == 0 && uint64_t(fs.f_bavail) * fs.f_frsize < kMinFreeBytes) {
+            ERROR("Not recording: less than 500 MB free in {}", dir);
+            return nullptr;
+        }
         r->fd = open(s.path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
         if (r->fd < 0) {
             WARNING("Can't create {}: {}", s.path, strerror(errno));
@@ -91,7 +99,7 @@ namespace BeatCam {
             if (!r->audio) WARNING("Recording without audio: no AAC encoder");
         }
         r->acceptAudio = r->audio != nullptr;
-        r->startNs = MonotonicNs();
+        r->clock.Start(MonotonicNs());
 
         std::thread([r] { r->Run(); }).detach();
         INFO("Recording {}x{}@{} {} kbps, audio {}, to {}", s.width, s.height, s.fps, s.bitrate / 1000,
@@ -114,10 +122,21 @@ namespace BeatCam {
         }
     }
 
-    int64_t Recording::ElapsedNs() const { return MonotonicNs() - startNs; }
+    int64_t Recording::ElapsedNs() {
+        std::lock_guard lock(clockMutex);
+        return clock.Elapsed(MonotonicNs());
+    }
+
+    void Recording::SetPaused(bool value) {
+        {
+            std::lock_guard lock(clockMutex);
+            value ? clock.Pause(MonotonicNs()) : clock.Resume(MonotonicNs());
+        }
+        paused = value;
+    }
 
     void Recording::PushAudio(float const* samples, int frames, int channels) {
-        if (!acceptAudio || frames <= 0 || channels <= 0) return;
+        if (!acceptAudio || paused || frames <= 0 || channels <= 0) return;
         if (!audioSeen) {
             audioStartUs = ElapsedNs() / 1000;
             audioSeen = true;
@@ -138,11 +157,15 @@ namespace BeatCam {
     }
 
     void Recording::EndVideoInput() {
+        if (videoInputEnded.exchange(true)) return;
         media_status_t st = AMediaCodec_signalEndOfInputStream(video);
         if (st != AMEDIA_OK) WARNING("signalEndOfInputStream failed ({})", (int)st);
     }
 
-    void Recording::Stop() { stopRequested = true; }
+    void Recording::Stop(bool immediate) {
+        stopRequested = true;
+        if (immediate) EndVideoInput();
+    }
 
     void Recording::Run() {
         int64_t stopSeenNs = 0;
@@ -236,17 +259,18 @@ namespace BeatCam {
     void Recording::TryStartMuxer() {
         // The AAC encoder reports its format before any input, so also wait for real audio;
         // otherwise a dropped audio stream leaves an empty track in the file.
-        if (muxerStarted || !videoTrack.format || (audio && (!audioTrack.format || !audioSeen))) return;
+        if (muxerStarted || muxerFailed || !videoTrack.format || (audio && (!audioTrack.format || !audioSeen))) return;
         videoTrack.index = AMediaMuxer_addTrack(muxer, videoTrack.format);
         if (audio) audioTrack.index = AMediaMuxer_addTrack(muxer, audioTrack.format);
         if (videoTrack.index < 0 || (audio && audioTrack.index < 0) || AMediaMuxer_start(muxer) != AMEDIA_OK) {
             ERROR("Muxer failed to start; nothing will be saved");
-            stopRequested = true;
+            muxerFailed = true;
+            Stop(true);
             return;
         }
         muxerStarted = true;
         for (auto& p : pending) {
-            if (p.track->index >= 0) AMediaMuxer_writeSampleData(muxer, p.track->index, p.data.data(), &p.info);
+            if (p.track->index >= 0) WriteToMuxer(*p.track, p.data.data(), p.info);
         }
         pending.clear();
     }
@@ -254,13 +278,23 @@ namespace BeatCam {
     void Recording::Write(Track& track, uint8_t const* data, AMediaCodecBufferInfo info) {
         if (&track == &videoTrack) videoFrames++;
         if (muxerStarted) {
-            AMediaMuxer_writeSampleData(muxer, track.index, data, &info);
+            WriteToMuxer(track, data, info);
             return;
         }
         // Samples that arrive before both track formats are known.
         PendingSample p{&track, std::vector<uint8_t>(data + info.offset, data + info.offset + info.size), info};
         p.info.offset = 0;
         pending.push_back(std::move(p));
+    }
+
+    void Recording::WriteToMuxer(Track& track, uint8_t const* data, AMediaCodecBufferInfo const& info) {
+        if (writeFailed) return;
+        media_status_t st = AMediaMuxer_writeSampleData(muxer, track.index, data, &info);
+        if (st == AMEDIA_OK) return;
+        // Usually a full disk: end the file here so what was written stays playable.
+        ERROR("Writing the recording failed ({}); stopping it", (int)st);
+        writeFailed = true;
+        Stop(true);
     }
 
     void Recording::Finish() {

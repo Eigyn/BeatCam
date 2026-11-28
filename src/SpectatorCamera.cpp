@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <exception>
 #include <filesystem>
 #include <string>
 #include <unordered_set>
@@ -40,7 +41,9 @@ namespace BeatCam {
         std::shared_ptr<Recording> recording;
         uint32_t texture = 0;
         float accumulator = 0;
-        // S1 frame-time stats, logged every 5 s.
+        bool gamePaused = false;
+        bool resumeAfterAppPause = false;
+        // Frame-time stats, logged every 30 s.
         std::vector<float> frameTimes;
         float windowTime = 0;
         int renders = 0;
@@ -48,6 +51,20 @@ namespace BeatCam {
     };
 
     namespace {
+        // Exceptions from il2cpp calls must not escape into Unity or the game's hooks.
+        template <typename F>
+        bool Guard(char const* where, F&& f) {
+            try {
+                f();
+                return true;
+            } catch (std::exception const& e) {
+                ERROR("{} failed: {}", where, e.what());
+            } catch (...) {
+                ERROR("{} failed", where);
+            }
+            return false;
+        }
+
         std::string Timestamp() {
             std::time_t now = std::time(nullptr);
             char buf[32];
@@ -74,9 +91,8 @@ namespace BeatCam {
             // No per-frame "missed" count: OpenXR pacing lets a slow main-thread frame borrow from
             // the next, so deltaTime alternates without any dropped headset frame. A drop shows as
             // fps below the refresh rate; GPU-side drops need OVR Metrics Tool.
-            INFO("S1: {:.1f} fps, worst {:.1f} ms, {} spectator renders, Render() {:.2f} ms CPU",
-                 v.size() / s.windowTime, maxDt * 1000, s.renders,
-                 s.renders ? s.renderCpuMs / s.renders : 0.0);
+            INFO("Perf: {:.1f} fps, worst {:.1f} ms, {} spectator renders, Render() {:.2f} ms CPU", v.size() / s.windowTime,
+                 maxDt * 1000, s.renders, s.renders ? s.renderCpuMs / s.renders : 0.0);
             v.clear();
             s.windowTime = 0;
             s.renders = 0;
@@ -84,13 +100,18 @@ namespace BeatCam {
         }
     }
 
-    void SpectatorCamera::AttachTo(GameObject* host) {
-        if (host->GetComponent<SpectatorCamera*>()) return;
-        Config config = LoadConfig();
-        if (!config.enabled) return;
-        auto self = host->AddComponent<SpectatorCamera*>();
-        self->state = new SpectatorState{config};
-        self->Init();
+    void SpectatorCamera::AttachTo(GlobalNamespace::AudioTimeSyncController* song) {
+        Guard("Creating the spectator camera", [&] {
+            auto host = song->get_gameObject();
+            if (host->GetComponent<SpectatorCamera*>()) return;
+            Config config = LoadConfig();
+            if (!config.enabled) return;
+            auto self = host->AddComponent<SpectatorCamera*>();
+            self->song = song;
+            self->state = new SpectatorState{config};
+            // A half-built spectator cleans itself up through OnDestroy.
+            if (!Guard("Setting up the spectator camera", [&] { self->Init(); })) Object::Destroy(self);
+        });
     }
 
     void SpectatorCamera::Init() {
@@ -118,16 +139,9 @@ namespace BeatCam {
         clone->set_tag("Untagged");
         auto t = clone->get_transform();
         for (int i = t->get_childCount() - 1; i >= 0; i--) Object::Destroy(t->GetChild(i)->get_gameObject());
-        std::string kept;
         for (auto component : clone->GetComponents<Component*>()) {
-            std::string name = component->GetType()->get_Name();
-            if (strip.contains(name)) {
-                Object::DestroyImmediate(component);
-            } else {
-                kept += name + " ";
-            }
+            if (strip.contains(static_cast<std::string>(component->GetType()->get_Name()))) Object::DestroyImmediate(component);
         }
-        INFO("S1: spectator clone keeps components: {}", kept);
 
         spectator = clone->GetComponent<Camera*>();
         spectator->set_enabled(false);  // rendered by hand in LateUpdate, at the output frame rate
@@ -149,66 +163,97 @@ namespace BeatCam {
         t->set_rotation(Quaternion::Euler(c.rotation[0], c.rotation[1], c.rotation[2]));
 
         if (!c.renderEnabled) {
-            INFO("S1: renderEnabled is false; measuring frame times only");
+            INFO("renderEnabled is false; measuring frame times only");
             return;
         }
-        state->recording = StartRecording(c);
-        if (!state->recording || !c.audio) return;
 
-        // Unity mixes through the one active and enabled listener; a filter on any other is never called.
-        AudioListener* listener = nullptr;
-        for (auto l : Object::FindObjectsOfType<AudioListener*>()) {
-            bool const live = l->get_isActiveAndEnabled();
-            INFO("S4: AudioListener on '{}' (active and enabled: {})", static_cast<std::string>(l->get_gameObject()->get_name()), live);
-            if (live && !listener) listener = l;
+        if (c.audio) {
+            // Unity mixes through the one active and enabled listener; a filter on any other is never called.
+            for (auto l : Object::FindObjectsOfType<AudioListener*>()) {
+                if (!l->get_isActiveAndEnabled()) continue;
+                audioTap = l->get_gameObject()->AddComponent<AudioTap*>();
+                break;
+            }
+            if (!audioTap) WARNING("No active AudioListener; recording video only");
         }
-        if (!listener) {
-            WARNING("S4: no active AudioListener found; recording video only");
-            return;
-        }
-        SetAudioTarget(state->recording);
-        audioTap = listener->get_gameObject()->AddComponent<AudioTap*>();
+        BeginRecording();
+    }
+
+    void SpectatorCamera::BeginRecording() {
+        state->recording = StartRecording(state->config);
+        if (state->recording && audioTap) SetAudioTarget(state->recording);
+        state->gamePaused = false;
+    }
+
+    void SpectatorCamera::EndRecording(bool immediate) {
+        if (!state->recording) return;
+        SetAudioTarget(nullptr);
+        RenderBridge::QueueEnd(state->recording);
+        state->recording->Stop(immediate);
+        state->recording.reset();
     }
 
     void SpectatorCamera::LateUpdate() {
         if (!state) return;
-        auto& s = *state;
-        float const dt = Time::get_unscaledDeltaTime();
-        s.frameTimes.push_back(dt);
-        s.windowTime += dt;
-        if (s.windowTime >= 5.0f) LogStats(s);
+        Guard("Spectator update", [&] {
+            auto& s = *state;
+            float const dt = Time::get_unscaledDeltaTime();
+            s.frameTimes.push_back(dt);
+            s.windowTime += dt;
+            if (s.windowTime >= 30.0f) LogStats(s);
 
-        if (!s.config.renderEnabled || !spectator) return;
-        float const interval = 1.0f / float(s.config.fps);
-        s.accumulator += dt;
-        if (s.accumulator < interval) return;
-        s.accumulator = std::fmod(s.accumulator, interval);
+            // Pausing the game pauses the recording, so the file has no pause-menu gap.
+            bool const paused = song && song->get_state() != GlobalNamespace::AudioTimeSyncController_State::Playing;
+            if (paused != s.gamePaused) {
+                s.gamePaused = paused;
+                if (s.recording) s.recording->SetPaused(paused);
+            }
+            if (paused || !s.config.renderEnabled || !spectator) return;
 
-        auto const t0 = std::chrono::steady_clock::now();
-        spectator->Render();
-        s.renderCpuMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        s.renders++;
-        if (s.recording) RenderBridge::QueueFrame(s.recording, s.texture, s.recording->ElapsedNs());
+            float const interval = 1.0f / float(s.config.fps);
+            s.accumulator += dt;
+            if (s.accumulator < interval) return;
+            s.accumulator = std::fmod(s.accumulator, interval);
+
+            auto const t0 = std::chrono::steady_clock::now();
+            spectator->Render();
+            s.renderCpuMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            s.renders++;
+            if (s.recording) RenderBridge::QueueFrame(s.recording, s.texture, s.recording->ElapsedNs());
+        });
+    }
+
+    void SpectatorCamera::OnApplicationPause(bool pauseStatus) {
+        if (!state) return;
+        Guard("Handling app pause", [&] {
+            if (pauseStatus && state->recording) {
+                // The app may be killed while suspended, so finish the file now. Unity may not
+                // render again first, hence the immediate stop.
+                INFO("App paused; finishing the recording");
+                EndRecording(true);
+                state->resumeAfterAppPause = true;
+            } else if (!pauseStatus && state->resumeAfterAppPause) {
+                state->resumeAfterAppPause = false;
+                INFO("App resumed; starting a new recording");
+                BeginRecording();
+            }
+        });
     }
 
     void SpectatorCamera::OnDestroy() {
         if (!state) return;
-        if (state->recording) {
-            RenderBridge::QueueEnd(state->recording);
-            state->recording->Stop();
-        }
-        SetAudioTarget(nullptr);
-        if (audioTap) Object::Destroy(audioTap);
-        if (spectator) Object::Destroy(spectator->get_gameObject());
-        // Unity queues the texture release behind our pending render-thread events.
-        if (target) Object::Destroy(target);
+        Guard("Destroying the spectator camera", [&] {
+            EndRecording(false);
+            if (audioTap) Object::Destroy(audioTap);
+            if (spectator) Object::Destroy(spectator->get_gameObject());
+            // Unity queues the texture release behind our pending render-thread events.
+            if (target) Object::Destroy(target);
+        });
         delete state;
         state = nullptr;
     }
 
     void AudioTap::OnAudioFilterRead(ArrayW<float> data, int channels) {
-        static std::atomic<bool> logged = false;
-        if (!logged.exchange(true)) INFO("S4: OnAudioFilterRead is called ({} channels, {} samples)", channels, data.size());
         if (channels > 0) PushAudioToTarget(data.begin(), int(data.size()) / channels, channels);
     }
 }

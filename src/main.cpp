@@ -1,4 +1,5 @@
 #include "GlobalNamespace/AudioTimeSyncController.hpp"
+#include "Settings.hpp"
 #include "SpectatorCamera.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "beatsaber-hook/shared/utils/hooking.hpp"
@@ -15,7 +16,7 @@ static modloader::ModInfo modInfo{MOD_ID, VERSION, 0};
 MAKE_HOOK_MATCH(AudioTimeSyncController_StartSong, &GlobalNamespace::AudioTimeSyncController::StartSong, void,
                 GlobalNamespace::AudioTimeSyncController* self, float startTimeOffset) {
     AudioTimeSyncController_StartSong(self, startTimeOffset);
-    BeatCam::SpectatorCamera::AttachTo(self->get_gameObject());
+    BeatCam::SpectatorCamera::AttachTo(self);
 }
 
 // Called very early by scotland2, before il2cpp is usable.
@@ -31,5 +32,6 @@ MOD_EXPORT_FUNC void late_load() noexcept {
     // beatsaber-hook 6 (1.40.8) takes the logger by non-const reference.
     static auto hookLogger = Paper::ConstLoggerContext(MOD_ID);
     INSTALL_HOOK(hookLogger, AudioTimeSyncController_StartSong);
+    BeatCam::Settings::Register();
     INFO("BeatCam loaded, version {}", VERSION);
 }

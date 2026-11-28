@@ -22,4 +22,5 @@ namespace BeatCam {
 
     std::string const& DataDir();
     Config LoadConfig();
+    void SaveConfig(Config const& config);
 }

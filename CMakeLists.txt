@@ -44,3 +44,8 @@ add_custom_command(
     COMMAND ${CMAKE_STRIP} -d --strip-all "debug/lib${COMPILE_ID}.so" -o "lib${COMPILE_ID}.so"
     COMMENT "Create stripped and debug libraries"
 )
+
+# Plain C++ logic tests, run on the Quest with scripts/test.ps1.
+add_executable(beatcam-tests EXCLUDE_FROM_ALL tests/MediaClockTest.cpp)
+target_include_directories(beatcam-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_options(beatcam-tests PRIVATE -static-libstdc++)

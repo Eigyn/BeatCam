@@ -33,32 +33,44 @@ namespace BeatCam {
             for (int i = 0; i < 3; i++)
                 if (v[key][i].IsNumber()) out[i] = v[key][i].GetFloat();
         }
+    }
 
-        void WriteDefaults(Config const& c) {
-            rapidjson::Document doc(rapidjson::kObjectType);
-            auto& a = doc.GetAllocator();
-            auto vec3 = [&](float const (&v)[3]) {
-                rapidjson::Value arr(rapidjson::kArrayType);
-                for (float f : v) arr.PushBack(f, a);
-                return arr;
-            };
-            doc.AddMember("enabled", c.enabled, a);
-            doc.AddMember("renderEnabled", c.renderEnabled, a);
-            doc.AddMember("audio", c.audio, a);
-            doc.AddMember("width", c.width, a);
-            doc.AddMember("height", c.height, a);
-            doc.AddMember("fps", c.fps, a);
-            doc.AddMember("bitrate", c.bitrate, a);
-            doc.AddMember("fov", c.fov, a);
-            doc.AddMember("position", vec3(c.position), a);
-            doc.AddMember("rotation", vec3(c.rotation), a);
-            doc.AddMember("outputDir", rapidjson::Value(c.outputDir.c_str(), a), a);
+    void SaveConfig(Config const& c) {
+        rapidjson::Document doc(rapidjson::kObjectType);
+        auto& a = doc.GetAllocator();
+        auto vec3 = [&](float const (&v)[3]) {
+            rapidjson::Value arr(rapidjson::kArrayType);
+            for (float f : v) arr.PushBack(f, a);
+            return arr;
+        };
+        doc.AddMember("enabled", c.enabled, a);
+        doc.AddMember("renderEnabled", c.renderEnabled, a);
+        doc.AddMember("audio", c.audio, a);
+        doc.AddMember("width", c.width, a);
+        doc.AddMember("height", c.height, a);
+        doc.AddMember("fps", c.fps, a);
+        doc.AddMember("bitrate", c.bitrate, a);
+        doc.AddMember("fov", c.fov, a);
+        doc.AddMember("position", vec3(c.position), a);
+        doc.AddMember("rotation", vec3(c.rotation), a);
+        doc.AddMember("outputDir", rapidjson::Value(c.outputDir.c_str(), a), a);
 
-            rapidjson::StringBuffer buf;
-            rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buf);
-            doc.Accept(writer);
-            std::ofstream(ConfigPath()) << buf.GetString();
+        rapidjson::StringBuffer buf;
+        rapidjson::PrettyWriter<rapidjson::StringBuffer> writer(buf);
+        doc.Accept(writer);
+        // Write a temp file and swap it in, so a crash mid-write never leaves half a config.
+        std::string const tmp = ConfigPath() + ".tmp";
+        {
+            std::ofstream out(tmp);
+            out << buf.GetString();
+            if (!out) {
+                ERROR("Could not write {}", tmp);
+                return;
+            }
         }
+        std::error_code ec;
+        fs::rename(tmp, ConfigPath(), ec);
+        if (ec) ERROR("Could not save {}: {}", ConfigPath(), ec.message());
     }
 
     Config LoadConfig() {
@@ -68,7 +80,7 @@ namespace BeatCam {
 
         std::ifstream in(ConfigPath());
         if (!in) {
-            WriteDefaults(c);
+            SaveConfig(c);
             INFO("Wrote default config to {}", ConfigPath());
             return c;
         }
@@ -81,7 +93,7 @@ namespace BeatCam {
         if (doc.HasParseError() || !doc.IsObject()) {
             // Keep the user's file for inspection instead of overwriting it.
             fs::rename(ConfigPath(), ConfigPath() + ".corrupted", ec);
-            WriteDefaults(c);
+            SaveConfig(c);
             ERROR("BeatCam.json did not parse; moved it to BeatCam.json.corrupted and wrote defaults");
             return c;
         }

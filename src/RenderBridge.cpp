@@ -2,7 +2,7 @@
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <GLES3/gl3.h>
+#include <GLES3/gl31.h>
 
 #include <deque>
 #include <mutex>
@@ -32,7 +32,10 @@ namespace BeatCam::RenderBridge {
             EGLDisplay display = EGL_NO_DISPLAY;
             EGLConfig config = nullptr;
             EGLContext context = EGL_NO_CONTEXT;
+            EGLContext unityContext = EGL_NO_CONTEXT;  // the one ours shares objects with
             GLuint program = 0;
+            GLuint checkedTexture = 0;
+            bool encodeSrgb = false;
             PFNEGLPRESENTATIONTIMEANDROIDPROC presentationTime = nullptr;
             std::unordered_map<Recording*, EGLSurface> surfaces;
         } gl;
@@ -46,11 +49,17 @@ void main() {
     gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 })";
         char const* const kFragment = R"(#version 300 es
-precision mediump float;
+precision highp float;
 in vec2 uv;
 uniform sampler2D tex;
+uniform bool encodeSrgb;
 out vec4 color;
-void main() { color = vec4(texture(tex, uv).rgb, 1.0); })";
+// Sampling an sRGB texture returns linear values; video expects them sRGB-encoded.
+vec3 toSrgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+void main() {
+    vec3 c = texture(tex, uv).rgb;
+    color = vec4(encodeSrgb ? toSrgb(c) : c, 1.0);
+})";
 
         GLuint Compile(GLenum type, char const* src) {
             GLuint s = glCreateShader(type);
@@ -105,6 +114,7 @@ void main() { color = vec4(texture(tex, uv).rgb, 1.0); })";
                 ERROR("S2 FAIL: eglCreateContext shared with Unity failed (0x{:x})", eglGetError());
                 return false;
             }
+            gl.unityContext = unity;
             gl.presentationTime = (PFNEGLPRESENTATIONTIMEANDROIDPROC)eglGetProcAddress("eglPresentationTimeANDROID");
             INFO("S2: shared EGL context ready");
             return true;
@@ -143,7 +153,16 @@ void main() { color = vec4(texture(tex, uv).rgb, 1.0); })";
                 glUseProgram(gl.program);
                 glActiveTexture(GL_TEXTURE0);
                 glBindTexture(GL_TEXTURE_2D, c.texture);
+                if (c.texture != gl.checkedTexture) {
+                    // Unity picks the texture format from the project's color space, so ask GL.
+                    GLint format = 0;
+                    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
+                    gl.encodeSrgb = format == GL_SRGB8_ALPHA8 || format == GL_SRGB8;
+                    gl.checkedTexture = c.texture;
+                    INFO("Spectator texture format 0x{:x}, sRGB encode {}", format, gl.encodeSrgb);
+                }
                 glUniform1i(glGetUniformLocation(gl.program, "tex"), 0);
+                glUniform1i(glGetUniformLocation(gl.program, "encodeSrgb"), gl.encodeSrgb);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
                 glBindTexture(GL_TEXTURE_2D, 0);
                 if (gl.presentationTime) gl.presentationTime(gl.display, surface, c.ptsNs);
@@ -168,6 +187,15 @@ void main() { color = vec4(texture(tex, uv).rgb, 1.0); })";
                 if (queue.empty()) return;
                 c = std::move(queue.front());
                 queue.pop_front();
+            }
+            if (gl.ready && eglGetCurrentContext() != gl.unityContext) {
+                // Unity can recreate its context across an app pause; ours must share with the new one.
+                WARNING("Unity's GL context changed; recreating the encoder context");
+                eglDestroyContext(gl.display, gl.context);
+                gl.context = EGL_NO_CONTEXT;
+                gl.program = 0;
+                gl.checkedTexture = 0;
+                gl.initTried = false;
             }
             if (!gl.initTried) gl.ready = Init();
             if (c.kind == Command::Kind::End) {
