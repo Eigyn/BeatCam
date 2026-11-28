@@ -34,6 +34,7 @@
 #include "UnityEngine/Object.hpp"
 #include "UnityEngine/Quaternion.hpp"
 #include "UnityEngine/Rect.hpp"
+#include "UnityEngine/RenderTextureFormat.hpp"
 #include "UnityEngine/Rendering/GraphicsDeviceType.hpp"
 #include "UnityEngine/StereoTargetEyeMask.hpp"
 #include "UnityEngine/SystemInfo.hpp"
@@ -194,23 +195,44 @@ namespace BeatCam {
 
         // Ported from Camera2 Behaviours/Cam.cs (MIT): clone the HMD camera so the spectator
         // renders the same scene, then strip what makes the clone follow the headset.
-        GameObject* CloneHeadCamera(Camera* main) {
+        GameObject* CloneHeadCamera(Camera* main, bool menu = false) {
             // MainCameraCullingMask is not in Camera2's list: on Quest it would reset our masks.
             static std::unordered_set<std::string> const strip = {"AudioListener",     "LIV",
                                                                     "MainCamera",        "MeshCollider",
                                                                     "TrackedPoseDriver", "DepthTextureController",
                                                                     "MainCameraCullingMask"};
-            auto clone = Object::Instantiate(main->get_gameObject());
+            // The menu preview needs the game's environment effects. Strip menu controllers
+            // and other mods' components before the clone can run their Unity callbacks.
+            static std::unordered_set<std::string> const menuComponents = {
+                "Transform", "Camera", "Skybox", "MainEffectController", "ImageEffectController", "BloomPrePass"};
+            GameObject* staging = nullptr;
+            if (menu) {
+                staging = GameObject::New_ctor("BeatCam Inactive Camera Parent");
+                staging->SetActive(false);
+            }
+            auto clone = staging ? Object::Instantiate(main->get_gameObject(), staging->get_transform(), false)
+                                 : Object::Instantiate(main->get_gameObject());
             clone->set_tag("Untagged");
+            if (menu) clone->SetActive(false);
             auto t = clone->get_transform();
-            for (int i = t->get_childCount() - 1; i >= 0; i--) Object::Destroy(t->GetChild(i)->get_gameObject());
+            for (int i = t->get_childCount() - 1; i >= 0; i--) {
+                auto child = t->GetChild(i)->get_gameObject();
+                if (menu) child->SetActive(false);
+                Object::Destroy(child);
+            }
             for (auto component : clone->GetComponents<Component*>()) {
-                if (strip.contains(static_cast<std::string>(component->GetType()->get_Name()))) Object::DestroyImmediate(component);
+                auto const type = static_cast<std::string>(component->GetType()->get_Name());
+                if (menu ? !menuComponents.contains(type) : strip.contains(type)) Object::DestroyImmediate(component);
             }
             auto cam = clone->GetComponent<Camera*>();
             cam->set_enabled(false);  // rendered by hand in LateUpdate, at the output frame rate
             cam->set_stereoTargetEye(StereoTargetEyeMask::None);
-            cam->set_clearFlags(CameraClearFlags::SolidColor);
+            cam->set_clearFlags(menu && main->get_clearFlags() == CameraClearFlags::Skybox ?
+                                CameraClearFlags::Skybox : CameraClearFlags::SolidColor);
+            if (staging) {
+                t->SetParent(nullptr, false);
+                Object::Destroy(staging);
+            }
             return clone;
         }
 
@@ -225,8 +247,17 @@ namespace BeatCam {
                     int(std::lround(std::clamp(r.y, -2.0f, 2.0f) * outHeight)), w, h};
         }
 
-        std::pair<RenderTexture*, FrameLayer> CreateTexture(FrameLayer rect, bool encoder) {
-            auto rt = RenderTexture::New_ctor(rect.width, rect.height, 24);
+        std::pair<RenderTexture*, FrameLayer> CreateTexture(FrameLayer rect, bool encoder, bool menu = false) {
+            RenderTexture* rt;
+            if (menu) {
+                // The game can use camera alpha for effects. A menu monitor displays the
+                // rendered RGB as an opaque image, like the encoder, regardless of that alpha.
+                auto const format = SystemInfo::SupportsRenderTextureFormat(RenderTextureFormat::RGB111110Float) ?
+                                    RenderTextureFormat::RGB111110Float : RenderTextureFormat::RGB565;
+                rt = RenderTexture::New_ctor(rect.width, rect.height, 24, format);
+            } else {
+                rt = RenderTexture::New_ctor(rect.width, rect.height, 24);
+            }
             // No MSAA: the encoder samples this texture directly, and an MSAA target has no
             // single texture to sample.
             rt->set_antiAliasing(1);
@@ -364,6 +395,13 @@ namespace BeatCam {
             v.camera->set_fieldOfView(v.fov);
         }
 
+        // A new texture shows leftover GPU memory until the camera first draws into it, so a
+        // preview renders once before it is shown.
+        void RenderNow(SpectatorState& s, View& v) {
+            UpdateView(s, v, 0, 0);
+            v.camera->Render();
+        }
+
         SafePtrUnity<MenuPreviewRunner> menuPreview;
 
         MenuPreviewState* GetMenuPreview() {
@@ -386,21 +424,19 @@ namespace BeatCam {
 
         View CreateMenuView(Camera* main, CameraConfig const& config, FrameLayer rect) {
             View view{config};
-            auto go = GameObject::New_ctor("BeatCam Menu Camera");
+            auto go = CloneHeadCamera(main, true);
+            go->set_name("BeatCam Menu Camera");
             go->set_layer(Layer::HmdOnly);
-            view.camera = go->AddComponent<Camera*>();
-            view.camera->set_enabled(false);
-            view.camera->CopyFrom(main);
-            view.camera->set_enabled(false);
-            view.camera->set_stereoTargetEye(StereoTargetEyeMask::None);
-            view.camera->set_clearFlags(CameraClearFlags::SolidColor);
+            view.camera = go->GetComponent<Camera*>();
             view.camera->set_rect(Rect(0, 0, 1, 1));
             view.camera->ResetProjectionMatrix();
-            auto [texture, layer] = CreateTexture(rect, false);
+            view.camera->ResetWorldToCameraMatrix();
+            auto [texture, layer] = CreateTexture(rect, false, true);
             view.texture = texture;
             view.layer = layer;
             ConfigureCamera(view.camera.ptr(), config, main, texture);
             view.fov = config.fov;
+            go->SetActive(true);
             return view;
         }
 
@@ -431,6 +467,10 @@ namespace BeatCam {
             std::ranges::copy(rotation, view.config.targetRot);
         }
 
+        // How far the settings preview sits in front of its screen, toward the player, in meters.
+        // shortcut: a fixed guess (0.4 was still too far); tune with the distance logged in OpenCameraPreview.
+        constexpr float kPreviewForward = 1.0f;
+
         FrameLayer SelectedRect(Config const& output, CameraConfig const& camera) {
             return TextureRect(camera, 640, std::max(16, 640 * output.height / output.width));
         }
@@ -457,6 +497,7 @@ namespace BeatCam {
             for (auto const& camera : CamerasFor(setup, {SceneType::Menu})) {
                 output.views.push_back(CreateMenuView(state->main.ptr(), camera,
                                                        TextureRect(camera, output.config.width, output.config.height)));
+                RenderNow(output, output.views.back());
             }
             output.outputPreview = ShowOutput(output, false);
         });
@@ -477,8 +518,15 @@ namespace BeatCam {
             ClearSelected(*state);
             state->previewParent = parent;
             state->selected.emplace(CreateMenuView(state->main.ptr(), camera, SelectedRect(LoadConfig(), camera)));
+            RenderNow(state->output, *state->selected);
             state->selectedScreen = std::make_unique<PreviewScreen>(parent);
-            state->selectedScreen->SetTexture(state->selected->texture.ptr(), 16.0f / 9);
+            state->selectedScreen->PullForward(kPreviewForward);
+            auto const head = state->main->get_transform()->get_position();
+            auto const at = parent->get_position();
+            INFO("Settings preview screen is {:.2f} m from the head before moving {:.2f} m closer",
+                 std::sqrt((at.x - head.x) * (at.x - head.x) + (at.z - head.z) * (at.z - head.z)), kPreviewForward);
+            state->selectedScreen->SetTexture(state->selected->texture.ptr());
+            state->selectedScreen->FaceViewer(state->main->get_transform()->get_position());
         });
     }
 
@@ -488,17 +536,21 @@ namespace BeatCam {
             auto& state = *menuPreview->state;
             auto& view = *state.selected;
             auto const rect = SelectedRect(LoadConfig(), camera);
-            if (rect.width != view.layer.width || rect.height != view.layer.height) {
+            bool const resized = rect.width != view.layer.width || rect.height != view.layer.height;
+            if (resized) {
                 auto previous = view.texture;
-                auto [texture, layer] = CreateTexture(rect, false);
+                auto [texture, layer] = CreateTexture(rect, false, true);
                 view.texture = texture;
                 view.layer = layer;
-                state.selectedScreen->SetTexture(texture, 16.0f / 9);
                 Object::Destroy(previous.ptr());
             }
             view.config = camera;
             view.fov = camera.fov;
             ConfigureCamera(view.camera.ptr(), camera, state.main.ptr(), view.texture.ptr());
+            if (resized) {
+                RenderNow(state.output, view);
+                state.selectedScreen->SetTexture(view.texture.ptr());
+            }
             if (state.gizmo) state.gizmo->SetPose(ConfiguredPose(camera));
         });
     }
@@ -568,7 +620,10 @@ namespace BeatCam {
                 view.camera->Render();
             };
             for (auto& view : output.views) render(view);
-            if (state->selected) render(*state->selected);
+            if (state->selected) {
+                state->selectedScreen->FaceViewer(state->main->get_transform()->get_position());
+                render(*state->selected);
+            }
         });
     }
 

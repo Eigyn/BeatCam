@@ -23,10 +23,14 @@ namespace BeatCam {
         PreviewScreen& operator=(PreviewScreen const&) = delete;
 
         void PlaceInWorld(UnityEngine::Vector3 position, UnityEngine::Quaternion rotation, float width, float height);
-        void SetTexture(UnityEngine::Texture* texture, float screenAspect = 0);
+        void FaceViewer(UnityEngine::Vector3 viewer);
+        // Moves a screen placed on a canvas off the canvas, toward the viewer.
+        void PullForward(float meters);
+        void SetTexture(UnityEngine::Texture* texture);
         void SetLayers(std::span<PreviewLayer const> layers, int width, int height);
 
        private:
+        void ClearImages();
         SafePtrUnity<UnityEngine::GameObject> screen;
     };
 }

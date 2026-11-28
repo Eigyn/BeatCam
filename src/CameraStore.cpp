@@ -155,6 +155,17 @@ namespace BeatCam {
         return setup;
     }
 
+    std::map<std::string, std::optional<MovementScript>> LoadMovementScripts() {
+        std::map<std::string, std::optional<MovementScript>> scripts;
+        std::error_code ec;
+        for (fs::directory_iterator it(fs::path(DataDir()) / "MovementScripts", ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->path().extension() != ".json") continue;
+            auto text = JsonFile::Read(it->path());
+            scripts[it->path().stem().string()] = text ? ParseMovementScript(*text) : std::nullopt;
+        }
+        return scripts;
+    }
+
     bool AddCamera(std::string const& name) {
         if (!ValidNewName(name)) return false;
         auto const path = CameraPath(name);

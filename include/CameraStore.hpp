@@ -21,6 +21,8 @@ namespace BeatCam {
     // Read fresh at every song start, like BeatCam.json. Initializes a fresh setup
     // with a default camera and Scenes.json.
     CameraSetup LoadCameraSetup();
+    // Every script in MovementScripts/, nullopt for one that does not parse.
+    std::map<std::string, std::optional<MovementScript>> LoadMovementScripts();
 
     bool AddCamera(std::string const& name);
     bool RenameCamera(std::string const& name, std::string const& replacement);

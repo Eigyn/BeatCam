@@ -2,23 +2,45 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <exception>
+#include <format>
 #include <functional>
+#include <limits>
+#include <map>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
 #include "CameraStore.hpp"
 #include "Config.hpp"
+#include "GlobalNamespace/MainSettingsMenuViewController.hpp"
 #include "HMUI/FlowCoordinator.hpp"
+#include "HMUI/SegmentedControlCell.hpp"
+#include "HMUI/TextSegmentedControl.hpp"
+#include "HMUI/TextSegmentedControlCell.hpp"
 #include "HMUI/ViewController.hpp"
 #include "SpectatorCamera.hpp"
+#include "System/Action_2.hpp"
 #include "TMPro/TextAlignmentOptions.hpp"
 #include "TMPro/TextOverflowModes.hpp"
 #include "UnityEngine/RectTransform.hpp"
+#include "UnityEngine/RectOffset.hpp"
+#include "UnityEngine/Resources.hpp"
+#include "UnityEngine/SceneManagement/Scene.hpp"
+#include "UnityEngine/TextAnchor.hpp"
+#include "UnityEngine/UI/ContentSizeFitter.hpp"
+#include "UnityEngine/UI/HorizontalLayoutGroup.hpp"
 #include "UnityEngine/UI/LayoutElement.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
 #include "bsml/shared/BSML.hpp"
+#include "bsml/shared/BSML/Components/ExternalComponents.hpp"
+#include "bsml/shared/BSML/Components/ScrollView.hpp"
+#include "bsml/shared/BSML/Components/Settings/IncrementSetting.hpp"
+#include "bsml/shared/BSML/Components/TabSelector.hpp"
 #include "bsml/shared/Helpers/creation.hpp"
+#include "custom-types/shared/delegate.hpp"
 #include "logging.hpp"
 
 namespace BeatCam::Settings {
@@ -50,8 +72,108 @@ using namespace UnityEngine;
 
 namespace BeatCam::Settings {
     namespace {
-        enum class Page { Cameras, Scenes, Output };
-        enum class CameraPage { Lens, Placement, Visibility, Follow };
+        enum class Page { Cameras, Scenes, Recording, Scripts };
+        enum class CameraTab { General, Placement, Visibility, Smoothing, Movement };
+        enum class SceneTab { Scenes, Custom };
+        enum class RecordingTab { Video, Audio, Preview };
+
+        constexpr std::string_view kPageTabs = R"BSML(
+            <tab-selector tab-tag='beatcam-page'/>
+            <tab tags='beatcam-page' tab-name='Cameras'/>
+            <tab tags='beatcam-page' tab-name='Scenes'/>
+            <tab tags='beatcam-page' tab-name='Recording'/>
+            <tab tags='beatcam-page' tab-name='Movement Scripts'/>
+        )BSML";
+
+        std::vector<std::string_view> SubTabs(Page page) {
+            switch (page) {
+                case Page::Cameras: return {"General", "Placement", "Visibility", "Smoothing", "Movement"};
+                case Page::Scenes: return {"Scenes", "Custom scenes"};
+                case Page::Recording: return {"Video", "Audio", "Preview"};
+                case Page::Scripts: break;
+            }
+            return {};
+        }
+
+        // Built-in scenes BeatCam resolves (Camera2's Replay, multiplayer and modmap scenes are not detected yet).
+        struct SceneOption {
+            char const* label;
+            SceneType type;
+            char const* hint;
+        };
+        constexpr SceneOption kScenes[]{
+            {"Menu", SceneType::Menu, "Use this camera in the menus. Songs also use Menu when no other scene has cameras."},
+            {"Playing", SceneType::Playing, "Use this camera during songs."},
+            {"Playing 360°", SceneType::Playing360, "Use this camera during 360° and 90° songs."}};
+
+        using SmoothFollow = decltype(CameraConfig::smoothFollow);
+        struct Axis {
+            char const* label;
+            Range SmoothFollow::* range;
+            float reach;  // the slider runs from -reach to reach; either end means no limit
+            float step;
+        };
+        constexpr Axis kAxes[]{
+            {"Position X", &SmoothFollow::posX, 10, .1f}, {"Position Y", &SmoothFollow::posY, 10, .1f},
+            {"Position Z", &SmoothFollow::posZ, 10, .1f}, {"Rotation X", &SmoothFollow::rotX, 180, 5},
+            {"Rotation Y", &SmoothFollow::rotY, 180, 5},  {"Rotation Z", &SmoothFollow::rotZ, 180, 5}};
+
+        bool Contains(std::vector<std::string> const& list, std::string const& name) {
+            return std::ranges::find(list, name) != list.end();
+        }
+
+        Vector2 StockSettingsTabSize() {
+            Vector2 size(0, 0);
+            for (auto view : Resources::FindObjectsOfTypeAll<GlobalNamespace::MainSettingsMenuViewController*>()) {
+                if (!view || !view->_settingsMenuSegmentedControl) continue;
+                auto segmented = view->_settingsMenuSegmentedControl->get_transform().cast<RectTransform>();
+                auto rect = segmented->get_rect();
+                if (rect.get_width() < 30 || rect.get_height() < 3) continue;
+                size = Vector2(rect.get_width(), rect.get_height());
+                // Prefer the instantiated Quest settings screen over other platforms' prefabs.
+                if (view->get_gameObject()->get_scene().IsValid()) return size;
+            }
+            return size.x > 0 ? size : Vector2(100, 8);
+        }
+
+        // Spread the cells evenly over the control, like the game's settings tabs.
+        void FitCells(HMUI::TextSegmentedControl* control, Vector2 size, float fontSize = 0) {
+            auto rect = control->get_transform().cast<RectTransform>();
+            if (auto fitter = rect->GetComponent<UI::ContentSizeFitter*>()) fitter->set_enabled(false);
+            auto cells = ListW<UnityW<HMUI::SegmentedControlCell>>(control->_cells);
+            if (fontSize > 0)
+                for (auto cell : cells)
+                    if (auto text = il2cpp_utils::try_cast<HMUI::TextSegmentedControlCell>(cell.ptr())) (*text)->set_fontSize(fontSize);
+            auto layout = rect->GetComponent<UI::HorizontalLayoutGroup*>();
+            if (!layout || cells.empty()) return;
+            layout->set_childControlWidth(true);
+            layout->set_childForceExpandWidth(true);
+            layout->set_childControlHeight(true);
+            layout->set_childForceExpandHeight(true);
+            auto const pad = layout->get_padding();
+            float const available = size.x - pad->get_horizontal() - layout->get_spacing() * (cells.size() - 1);
+            for (auto cell : cells) {
+                auto element = cell->GetComponent<UI::LayoutElement*>();
+                if (!element) element = cell->get_gameObject()->AddComponent<UI::LayoutElement*>();
+                element->set_minWidth(0);
+                element->set_preferredWidth(available / float(cells.size()));
+                element->set_flexibleWidth(1);
+                element->set_minHeight(0);
+                element->set_preferredHeight(size.y - pad->get_vertical());
+            }
+        }
+
+        void SizeTopTabs(BSML::TabSelector* tabs, Vector2 size) {
+            auto control = tabs->textSegmentedControl;
+            auto rect = control->get_transform().cast<RectTransform>();
+            rect->set_anchorMin(Vector2(.5f, 1));
+            rect->set_anchorMax(Vector2(.5f, 1));
+            rect->set_pivot(Vector2(.5f, 1));
+            rect->set_anchoredPosition(Vector2(0, -1));
+            rect->set_sizeDelta(size);
+            FitCells(control, size);
+            INFO("Settings tabs use a {:.1f} × {:.1f} rect", size.x, size.y);
+        }
 
         void Place(RectTransform* rect, float x0, float y0, float x1, float y1) {
             rect->set_anchorMin(Vector2(x0, y0));
@@ -68,11 +190,38 @@ namespace BeatCam::Settings {
             return rect;
         }
 
+        // A thinner row of tabs along the top of parent.
+        void SubTabBar(RectTransform* parent, std::vector<std::string_view> names, float height, int selected,
+                       std::function<void(int)> onSelect) {
+            auto control = BSML::Lite::CreateTextSegmentedControl(parent, Vector2(0, 0), Vector2(0, height),
+                                                                  std::span<std::string_view>(names), std::move(onSelect));
+            auto rect = control->get_transform().cast<RectTransform>();
+            rect->set_anchorMin(Vector2(.03f, 1));
+            rect->set_anchorMax(Vector2(.97f, 1));
+            rect->set_pivot(Vector2(.5f, 1));
+            rect->set_anchoredPosition(Vector2(0, 0));
+            rect->set_sizeDelta(Vector2(0, height));
+            FitCells(control, Vector2(parent->get_rect().get_width() * .94f, height), 3.2f);
+            control->SelectCellWithNumber(selected);
+        }
+
         UI::Button* Button(Transform* parent, StringW text, float x0, float y0, float x1, float y1,
                            std::function<void()> onClick) {
             auto button = BSML::Lite::CreateUIButton(parent, text, std::move(onClick));
+            if (auto fitter = button->GetComponent<UI::ContentSizeFitter*>()) fitter->set_enabled(false);
             Place(button->get_transform().cast<RectTransform>(), x0, y0, x1, y1);
             return button;
+        }
+
+        // A pointer hover tooltip explaining a setting.
+        void Hint(Component* setting, std::string const& text) {
+            BSML::Lite::AddHoverHint(setting->get_gameObject(), text);
+        }
+
+        void RowButton(GameObject* rows, StringW text, std::string const& hint, std::function<void()> onClick) {
+            auto button = BSML::Lite::CreateUIButton(rows, text, std::move(onClick));
+            button->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_preferredHeight(7);
+            Hint(button, hint);
         }
 
         HMUI::CurvedTextMeshPro* Label(Transform* parent, StringW value, float size, float x0, float y0, float x1, float y1) {
@@ -92,8 +241,28 @@ namespace BeatCam::Settings {
             layout->set_preferredHeight(7);
         }
 
-        void Choice(Transform* parent, StringW label, std::vector<std::string> options, size_t current,
-                    std::function<void(size_t)> onPick, bool fillPanel = false) {
+        GameObject* SettingsRows(Transform* parent) {
+            auto rows = BSML::Lite::CreateScrollView(parent);
+            auto scroller = rows->GetComponent<BSML::ExternalComponents*>()->Get<BSML::ScrollView*>();
+            Place(scroller->get_transform().cast<RectTransform>(), 0, 0, 1, 1);
+            scroller->ScrollTo(0, false);
+            auto layout = rows->GetComponent<UI::VerticalLayoutGroup*>();
+            layout->set_childAlignment(TextAnchor::UpperCenter);
+            layout->set_childControlHeight(true);
+            layout->set_childForceExpandHeight(false);
+            layout->set_spacing(1);
+            return layout->get_gameObject();
+        }
+
+        void RemovePanel(SafePtrUnity<GameObject>& panel) {
+            if (!panel) return;
+            panel->SetActive(false);
+            Object::Destroy(panel.ptr());
+            panel.clear();
+        }
+
+        void Choice(Transform* parent, StringW label, std::string const& hint, std::vector<std::string> options, size_t current,
+                    std::function<void(size_t)> onPick) {
             if (options.empty()) return;
             auto values = std::make_shared<std::vector<std::string>>(std::move(options));
             std::vector<std::string_view> labels(values->begin(), values->end());
@@ -102,15 +271,8 @@ namespace BeatCam::Settings {
                 auto it = std::ranges::find(*values, static_cast<std::string>(item));
                 if (it != values->end()) onPick(size_t(it - values->begin()));
             });
-            if (fillPanel) Place(dropdown->get_transform()->get_parent().cast<RectTransform>(), 0, 0, 1, 1);
+            Hint(dropdown, hint);
         }
-
-        struct SceneChoice {
-            std::string label;
-            std::string key;
-            bool custom;
-            std::vector<std::string> cameras;
-        };
 
         void SavePose(CameraConfig& camera, Pose pose) {
             auto const r = pose.rotation.get_eulerAngles();
@@ -119,21 +281,27 @@ namespace BeatCam::Settings {
         }
     }
 
+    // The flow keeps three screens: the camera preview on the left, the page tabs in the
+    // center and the camera list on the right. Only the center changes between pages.
     struct Menu {
         Transform* center;
-        SafePtrUnity<HMUI::ViewController> side;
-        SafePtrUnity<GameObject> centerContent, sideContent;
+        SafePtrUnity<HMUI::ViewController> cameraListView;
+        SafePtrUnity<HMUI::ViewController> previewView;
+        SafePtrUnity<BSML::TabSelector> tabs;
+        SafePtrUnity<GameObject> centerContent, cameraListPanel, previewPanel;
         SafePtrUnity<HMUI::CurvedTextMeshPro> statusText;
         SafePtrUnity<BSML::ModalView> modal;
         CameraSetup setup;
         Config config;
+        std::map<std::string, std::optional<MovementScript>> scripts;
+        Vector2 tabSize = Vector2(100, 8);
         Page page = Page::Cameras;
-        CameraPage cameraPage = CameraPage::Lens;
+        std::array<int, 4> subTab{};
         std::string selected;
-        std::string scene;
-        bool customScene = false;
         bool active = false;
-        bool rebuild = true;
+        bool rebuild = true;         // center page
+        bool rebuildList = true;     // right screen
+        bool rebuildPreview = true;  // left screen
         bool moving = false;
         std::string status;
 
@@ -150,13 +318,39 @@ namespace BeatCam::Settings {
         void Reload(bool syncOutput) {
             config = LoadConfig();
             setup = LoadCameraSetup();
-            if (!CurrentCamera()) selected = setup.cameras.empty() ? "" : setup.cameras.front().name;
+            scripts = LoadMovementScripts();
+            if (!CurrentCamera()) {
+                selected = setup.cameras.empty() ? "" : setup.cameras.front().name;
+                rebuildList = rebuildPreview = true;
+            }
             if (syncOutput) SyncMenuOutput(config, setup);
         }
 
         void Refresh(bool syncOutput) {
             Reload(syncOutput);
             rebuild = true;
+        }
+
+        void RefreshAll(bool syncOutput) {
+            Refresh(syncOutput);
+            rebuildList = rebuildPreview = true;
+        }
+
+        void Select(std::string const& name) {
+            if (selected == name) return;
+            moving = false;  // reopening the preview drops the handle
+            selected = name;
+            Report("");
+            rebuildPreview = true;
+            if (page == Page::Cameras || page == Page::Scenes) rebuild = true;
+        }
+
+        void StopMoving() {
+            if (!moving) return;
+            moving = false;
+            SetMenuCameraGizmo({});
+            if (auto camera = CurrentCamera()) UpdateCameraPreview(*camera);
+            SyncMenuOutput(config, setup);
         }
 
         bool ChangeCamera(std::function<void(CameraConfig&)> const& change) {
@@ -179,7 +373,7 @@ namespace BeatCam::Settings {
             auto edited = LoadConfig();
             change(edited);
             if (!SaveConfig(edited)) {
-                Report("Output settings could not be saved.");
+                Report("Recording settings could not be saved.");
                 rebuild = true;
                 return;
             }
@@ -220,9 +414,8 @@ namespace BeatCam::Settings {
                        [this, rename, oldName](auto const& name) {
                 if (!(rename ? RenameCamera(oldName, name) : AddCamera(name))) return false;
                 selected = name;
-                cameraPage = CameraPage::Lens;
                 Report("");
-                Refresh(true);
+                RefreshAll(true);
                 return true;
             });
         }
@@ -232,270 +425,435 @@ namespace BeatCam::Settings {
             OpenDialog("Delete " + name + "?", "", false, "Delete", [this, name](auto const&) {
                 if (!DeleteCamera(name)) return false;
                 Report("");
-                Refresh(true);
+                RefreshAll(true);
                 return true;
             });
         }
 
-        void CameraPanel() {
-            auto root = Panel(side->get_transform(), .04f, .06f, .96f, .94f);
-            sideContent = root->get_gameObject();
-            auto const camera = CurrentCamera();
-            auto selection = Panel(root, .06f, .82f, .94f, .96f);
-            if (camera) {
-                std::vector<std::string> names;
-                for (auto const& entry : setup.cameras) names.push_back(entry.name);
-                size_t const index = size_t(std::ranges::find(names, selected) - names.begin());
-                Choice(selection, "Camera", names, index, [this, names](size_t picked) {
-                    selected = names[picked];
-                    Report("");
-                    rebuild = true;
-                }, true);
+        // Right screen.
+        void BuildCameraList() {
+            rebuildList = false;
+            RemovePanel(cameraListPanel);
+            auto root = Panel(cameraListView->get_transform(), .05f, .10f, .95f, .88f);
+            cameraListPanel = root->get_gameObject();
+            auto listArea = Panel(root, .02f, .03f, .66f, .87f);
+            auto size = listArea->get_rect();
+            auto list = BSML::Lite::CreateScrollableList(listArea, Vector2(0, 0),
+                Vector2(size.get_width(), size.get_height()), [this](int index) {
+                if (index >= 0 && size_t(index) < setup.cameras.size()) Select(setup.cameras[index].name);
+            });
+            auto column = list->get_transform()->get_parent().cast<RectTransform>();
+            if (auto fitter = column->GetComponent<UI::ContentSizeFitter*>()) fitter->set_enabled(false);
+            Place(column, 0, 0, 1, 1);
+            list->set_listStyle(BSML::CustomListTableData::ListStyle::Simple);
+            list->expandCell = true;
+            list->cellSize = 8;
+            for (auto const& camera : setup.cameras) list->data->Add(BSML::CustomCellInfo::construct(camera.name));
+            list->tableView->ReloadData();
+            auto const picked = std::ranges::find(setup.cameras, selected, &CameraConfig::name);
+            bool const hasCamera = picked != setup.cameras.end();
+            if (hasCamera) {
+                int const index = int(picked - setup.cameras.begin());
+                list->tableView->SelectCellWithIdx(index, false);
+                list->tableView->ScrollToCellWithIdx(index, HMUI::TableView::ScrollPositionType::Center, false);
             }
-            Button(root, "Add", .06f, .72f, .32f, .82f, [this] { NameCamera(false); });
-            if (!camera) {
-                Label(root, "Add a camera to start.", 3.6f, .08f, .35f, .92f, .66f);
-                return;
-            }
-            Button(root, "Rename", .37f, .72f, .63f, .82f, [this] { NameCamera(true); });
-            Button(root, "Delete", .68f, .72f, .94f, .82f, [this] { DeleteSelected(); });
+            Hint(Button(root, "Add", .69f, .69f, .99f, .83f, [this] { NameCamera(false); }), "Create a new camera.");
+            auto rename = Button(root, "Rename", .69f, .52f, .99f, .66f, [this] { NameCamera(true); });
+            rename->set_interactable(hasCamera);
+            Hint(rename, "Rename the selected camera. Its scenes keep it.");
+            auto remove = Button(root, "Delete", .69f, .35f, .99f, .49f, [this] { DeleteSelected(); });
+            remove->set_interactable(hasCamera);
+            Hint(remove, "Delete the selected camera and remove it from every scene.");
+        }
 
-            auto sideRect = side->get_rectTransform()->get_rect();
-            float const relativeHeight = sideRect.height > 0 ? .92f * sideRect.width / (sideRect.height * (16.0f / 9)) : .44f;
-            auto preview = Panel(root, .06f, .66f - std::clamp(relativeHeight, .20f, .47f), .94f, .66f);
-            OpenCameraPreview(preview, *camera);
-            if (camera->type != CameraType::FirstPerson) {
-                auto hint = Label(root, "", 3, .06f, .01f, .94f, .12f);
-                Button(root, "Move camera", .23f, .12f, .77f, .22f, [this, hint] {
-                    moving = !moving;
-                    if (!moving) {
-                        SetMenuCameraGizmo({});
-                        if (auto camera = CurrentCamera()) UpdateCameraPreview(*camera);
-                        SyncMenuOutput(config, setup);
-                        hint->set_text("");
-                        return;
-                    }
-                    hint->set_text("Aim at the camera and hold the trigger.");
-                    SetMenuCameraGizmo([this, hint](Pose pose) {
-                        if (ChangeCamera([pose](CameraConfig& camera) { SavePose(camera, pose); }))
-                            hint->set_text("Camera pose saved.");
-                        if (cameraPage == CameraPage::Placement) rebuild = true;
+        // Left screen: stays open on every page until the flow is left.
+        void BuildPreview() {
+            rebuildPreview = false;
+            moving = false;
+            CloseCameraPreview();
+            RemovePanel(previewPanel);
+            auto root = Panel(previewView->get_transform(), -.06f, .03f, 1.06f, .97f);
+            previewPanel = root->get_gameObject();
+            if (auto camera = CurrentCamera()) OpenCameraPreview(root, *camera);
+            else Label(root, "No camera selected", 3.6f, .1f, .4f, .9f, .6f);
+        }
+
+        // Smooth-follow limits. The far end of a slider means no limit (Camera2 writes Infinity).
+        void LimitRows(GameObject* rows, CameraConfig const& camera) {
+            RowText(rows, "Follow limits (slider end = none)");
+            for (auto const& axis : kAxes) {
+                for (bool const isMin : {true, false}) {
+                    std::string const hint = std::format("{} {} the camera follows your head to on this axis, in {}. None: no limit.",
+                                                         isMin ? "Lowest" : "Highest", axis.step < 1 ? "position" : "angle",
+                                                         axis.step < 1 ? "meters" : "degrees");
+                    Range const& range = camera.smoothFollow.*axis.range;
+                    float const none = isMin ? -axis.reach : axis.reach;
+                    float const value = isMin ? range.min : range.max;
+                    float const shown = std::isfinite(value) ? std::clamp(value, -axis.reach, axis.reach) : none;
+                    int const digits = axis.step < 1 ? 1 : 0;
+                    auto setting = BSML::Lite::CreateIncrementSetting(rows, std::string(axis.label) + (isMin ? " min" : " max"),
+                        digits, axis.step, shown, -axis.reach, axis.reach, [this, axis, isMin](float v) {
+                        constexpr float inf = std::numeric_limits<float>::infinity();
+                        float const bound = isMin ? (v <= -axis.reach ? -inf : v) : (v >= axis.reach ? inf : v);
+                        bool clamped = false;
+                        ChangeCamera([&](CameraConfig& c) {
+                            auto& r = c.smoothFollow.*axis.range;
+                            // Keep min <= max; the follow code clamps between them.
+                            if (isMin) r.min = std::min(bound, r.max);
+                            else r.max = std::max(bound, r.min);
+                            clamped = (isMin ? r.min : r.max) != bound;
+                        });
+                        if (clamped) rebuild = true;
                     });
-                });
+                    setting->formatter = [none, digits](float v) -> StringW {
+                        if (v == none) return "None";
+                        return digits ? std::format("{:.1f}", v) : std::format("{:.0f}", v);
+                    };
+                    setting->UpdateState();
+                    Hint(setting, hint);
+                }
             }
         }
 
-        void CameraSettings(Transform* parent) {
+        void CameraPage(GameObject* rows) {
             auto const camera = CurrentCamera();
-            if (!camera) return;
-            auto tabs = Panel(parent, .12f, .84f, .88f, .97f);
-            Choice(tabs, "Settings", {"Lens", "Placement", "Visibility", "Follow"}, size_t(cameraPage), [this](size_t i) {
-                cameraPage = CameraPage(i);
-                rebuild = true;
-            }, true);
-            auto area = Panel(parent, .05f, 0, .95f, .87f);
-            auto rows = BSML::Lite::CreateScrollableSettingsContainer(area);
+            if (!camera) {
+                RowText(rows, "Add a camera to start.");
+                return;
+            }
             auto change = [this](auto modify) { ChangeCamera(modify); };
-            auto toggle = [&](char const* label, bool current, auto modify) {
-                BSML::Lite::CreateToggle(rows, label, current, [change, modify](bool value) {
+            auto toggle = [&](std::string const& label, std::string const& hint, bool current, auto modify) {
+                Hint(BSML::Lite::CreateToggle(rows, label, current, [change, modify](bool value) {
                     change([=](CameraConfig& c) { modify(c, value); });
-                });
+                }), hint);
             };
-            auto number = [&](char const* label, float current, float step, float min, float max, auto modify) {
-                BSML::Lite::CreateIncrementSetting(rows, label, step < 1 ? 2 : 0, step, current, min, max,
-                    [change, modify](float value) { change([=](CameraConfig& c) { modify(c, value); }); });
+            auto number = [&](std::string const& label, std::string const& hint, float current, float step, float min, float max, auto modify) {
+                Hint(BSML::Lite::CreateIncrementSetting(rows, label, step < 1 ? 2 : 0, step, current, min, max,
+                    [change, modify](float value) { change([=](CameraConfig& c) { modify(c, value); }); }), hint);
             };
-            auto choose = [&](char const* label, std::vector<std::string> names, size_t current, auto modify) {
-                Choice(rows->get_transform(), label, std::move(names), current, [change, modify](size_t i) {
+            auto choose = [&](char const* label, std::string const& hint, std::vector<std::string> names, size_t current, auto modify) {
+                Choice(rows->get_transform(), label, hint, std::move(names), current, [change, modify](size_t i) {
                     change([=](CameraConfig& c) { modify(c, i); });
                 });
             };
-            if (cameraPage == CameraPage::Lens) {
-                std::vector<std::string> types{"First person", "Positionable"};
-                if (camera->type == CameraType::Attached) types.emplace_back("Attached (positionable)");
-                Choice(rows->get_transform(), "Camera type", std::move(types),
-                       camera->type == CameraType::FirstPerson ? 0 : camera->type == CameraType::Positionable ? 1 : 2,
-                       [this](size_t i) {
-                    if (i > 1) return;
-                    if (ChangeCamera([i](CameraConfig& c) { c.type = i == 0 ? CameraType::FirstPerson : CameraType::Positionable; }))
-                        rebuild = true;
-                });
-                number("Field of view", camera->fov, 1, 1, 179, [](auto& c, auto v) { c.fov = v; });
-                toggle("Orthographic", camera->orthographic, [](auto& c, auto v) { c.orthographic = v; });
-                number("Near clip (m)", camera->nearZ, .05f, -1, 20, [](auto& c, auto v) { c.nearZ = v; });
-                Choice(rows->get_transform(), "Far clip (m)", {"100", "250", "500", "5000", "Imported value"},
-                       camera->farZ == 100 ? 0 : camera->farZ == 250 ? 1 : camera->farZ == 500 ? 2 : camera->farZ == 5000 ? 3 : 4,
-                       [change](size_t i) {
-                    constexpr float distances[]{100, 250, 500, 5000};
-                    if (i < std::size(distances)) change([v = distances[i]](auto& c) { c.farZ = v; });
-                });
-            } else if (cameraPage == CameraPage::Placement) {
-                number("Output layer", camera->layer, 1, -1000, 1000, [](auto& c, auto v) { c.layer = int(v); });
-                number("Frame X", camera->viewRect.x, .05f, -1, 2, [](auto& c, auto v) { c.viewRect.x = v; });
-                number("Frame Y", camera->viewRect.y, .05f, -1, 2, [](auto& c, auto v) { c.viewRect.y = v; });
-                number("Frame width", camera->viewRect.width, .05f, .05f, 2, [](auto& c, auto v) { c.viewRect.width = v; });
-                number("Frame height", camera->viewRect.height, .05f, .05f, 2, [](auto& c, auto v) { c.viewRect.height = v; });
-                char const* positions[]{"Position X (m)", "Position Y (m)", "Position Z (m)"};
-                char const* rotations[]{"Rotation X", "Rotation Y", "Rotation Z"};
-                for (int i = 0; i < 3; ++i) {
-                    number(positions[i], camera->targetPos[i], .1f, -1000, 1000, [i](auto& c, auto v) { c.targetPos[i] = v; });
-                    number(rotations[i], camera->targetRot[i], 1, -360, 360, [i](auto& c, auto v) { c.targetRot[i] = v; });
+            bool const firstPerson = camera->type == CameraType::FirstPerson;
+            switch (CameraTab(subTab[int(Page::Cameras)])) {
+                case CameraTab::General: {
+                    std::vector<std::string> types{"First person", "Positionable"};
+                    if (camera->type == CameraType::Attached) types.emplace_back("Attached (positionable)");
+                    Choice(rows->get_transform(), "Camera type",
+                           "First person follows your head. Positionable stays where you place it.", std::move(types),
+                           firstPerson ? 0 : camera->type == CameraType::Positionable ? 1 : 2, [this](size_t i) {
+                        if (i > 1) return;
+                        // Placement, smoothing and movement depend on the type.
+                        if (ChangeCamera([i](CameraConfig& c) { c.type = i == 0 ? CameraType::FirstPerson : CameraType::Positionable; }))
+                            rebuild = true;
+                    });
+                    number("Field of view", "How wide the camera sees, in degrees. Orthographic cameras use it as the view size.",
+                           camera->fov, 1, 1, 179, [](auto& c, auto v) { c.fov = v; });
+                    toggle("Orthographic", "Flat view without perspective: far objects don't get smaller.",
+                           camera->orthographic, [](auto& c, auto v) { c.orthographic = v; });
+                    number("Near clip (m)", "Anything closer than this is not drawn. 0 or less uses the game's own value.",
+                           camera->nearZ, .05f, -1, 20, [](auto& c, auto v) { c.nearZ = v; });
+                    static constexpr float distances[]{100, 250, 500, 5000};
+                    std::vector<std::string> farNames{"100", "250", "500", "5000"};
+                    size_t const far = size_t(std::ranges::find(distances, camera->farZ) - std::begin(distances));
+                    if (far == std::size(distances)) farNames.push_back(std::format("{:g}", camera->farZ));
+                    choose("Far clip (m)", "Anything farther than this is not drawn.", std::move(farNames), far, [](auto& c, size_t i) {
+                        if (i < std::size(distances)) c.farZ = distances[i];
+                    });
+                    number("Output layer", "Stacking order in the video. Higher layers draw on top of lower ones.",
+                           camera->layer, 1, -1000, 1000, [](auto& c, auto v) { c.layer = int(v); });
+                    break;
                 }
-            } else if (cameraPage == CameraPage::Visibility) {
-                choose("Walls", {"Visible", "Transparent", "Hidden"}, size_t(camera->visible.walls),
-                       [](auto& c, size_t i) { c.visible.walls = WallVisibility(i); });
-                choose("Notes", {"Hidden", "Visible", "Custom notes"}, size_t(camera->visible.notes),
-                       [](auto& c, size_t i) { c.visible.notes = NoteVisibility(i); });
-                choose("Avatar", {"Hidden", "Visible", "Visible in first person"}, size_t(camera->visible.avatar),
-                       [](auto& c, size_t i) { c.visible.avatar = AvatarVisibility(i); });
-                toggle("Sabers", camera->visible.sabers, [](auto& c, auto v) { c.visible.sabers = v; });
-                toggle("Debris", camera->visible.debris, [](auto& c, auto v) { c.visible.debris = v; });
-                toggle("Cut particles", camera->visible.cutParticles, [](auto& c, auto v) { c.visible.cutParticles = v; });
-                toggle("Game UI", camera->visible.ui, [](auto& c, auto v) { c.visible.ui = v; });
-                toggle("Floor", camera->visible.floor, [](auto& c, auto v) { c.visible.floor = v; });
-                toggle("Everything else", camera->visible.everythingElse, [](auto& c, auto v) { c.visible.everythingElse = v; });
-            } else {
-                number("Position smoothing", camera->smoothFollow.position, .5f, 0, 100, [](auto& c, auto v) { c.smoothFollow.position = v; });
-                number("Rotation smoothing", camera->smoothFollow.rotation, .5f, 0, 100, [](auto& c, auto v) { c.smoothFollow.rotation = v; });
-                toggle("Pivoting offset", camera->smoothFollow.pivotingOffset, [](auto& c, auto v) { c.smoothFollow.pivotingOffset = v; });
-                toggle("Follow 360° levels", camera->follow360.enabled, [](auto& c, auto v) { c.follow360.enabled = v; });
-                number("360° smoothing", camera->follow360.smoothing, .5f, 0, 100, [](auto& c, auto v) { c.follow360.smoothing = v; });
+                case CameraTab::Placement: {
+                    if (!firstPerson) {
+                        RowButton(rows, moving ? "Stop moving" : "Move camera",
+                                  moving ? "Hide the handle. The pose is already saved."
+                                         : "Shows a handle at the camera. Aim at it and hold the trigger to drag it.", [this] {
+                            if (moving) {
+                                StopMoving();
+                                Report("");
+                                rebuild = true;
+                                return;
+                            }
+                            moving = true;
+                            Report("Aim at the camera and hold the trigger.");
+                            SetMenuCameraGizmo([this](Pose pose) {
+                                if (ChangeCamera([pose](CameraConfig& c) { SavePose(c, pose); })) Report("Camera pose saved.");
+                                if (page == Page::Cameras && CameraTab(subTab[int(Page::Cameras)]) == CameraTab::Placement) rebuild = true;
+                            });
+                            rebuild = true;  // relabel the button
+                        });
+                    }
+                    char const* positions[]{"Position X (m)", "Position Y (m)", "Position Z (m)"};
+                    char const* rotations[]{"Rotation X", "Rotation Y", "Rotation Z"};
+                    char const* directions[]{"left and right", "up and down", "forward and back"};
+                    char const* turns[]{"Tilts the camera up or down", "Turns the camera left or right", "Rolls the camera sideways"};
+                    for (int i = 0; i < 3; ++i)
+                        number(positions[i],
+                               std::format("Moves the camera {}{}, in meters.", directions[i], firstPerson ? " from your head" : ""),
+                               camera->targetPos[i], .1f, -1000, 1000, [i](auto& c, auto v) { c.targetPos[i] = v; });
+                    for (int i = 0; i < 3; ++i)
+                        number(rotations[i], std::format("{}, in degrees.", turns[i]),
+                               camera->targetRot[i], 1, -360, 360, [i](auto& c, auto v) { c.targetRot[i] = v; });
+                    number("Frame X", "Left edge of this camera's picture in the video. 0 is the left side, 1 the right.",
+                           camera->viewRect.x, .05f, -1, 2, [](auto& c, auto v) { c.viewRect.x = v; });
+                    number("Frame Y", "Bottom edge of this camera's picture in the video. 0 is the bottom, 1 the top.",
+                           camera->viewRect.y, .05f, -1, 2, [](auto& c, auto v) { c.viewRect.y = v; });
+                    number("Frame width", "Width of this camera's picture in the video. 1 is the full width.",
+                           camera->viewRect.width, .05f, .05f, 2, [](auto& c, auto v) { c.viewRect.width = v; });
+                    number("Frame height", "Height of this camera's picture in the video. 1 is the full height.",
+                           camera->viewRect.height, .05f, .05f, 2, [](auto& c, auto v) { c.viewRect.height = v; });
+                    break;
+                }
+                case CameraTab::Visibility:
+                    choose("Walls", "Transparent shows only the walls' frames.", {"Visible", "Transparent", "Hidden"},
+                           size_t(camera->visible.walls), [](auto& c, size_t i) { c.visible.walls = WallVisibility(i); });
+                    choose("Notes", "Custom notes currently looks the same as Visible.", {"Hidden", "Visible", "Custom notes"},
+                           size_t(camera->visible.notes), [](auto& c, size_t i) { c.visible.notes = NoteVisibility(i); });
+                    choose("Avatar", "Your player model, if you use one. 'Visible in first person' also shows it on first person cameras.",
+                           {"Hidden", "Visible", "Visible in first person"}, size_t(camera->visible.avatar),
+                           [](auto& c, size_t i) { c.visible.avatar = AvatarVisibility(i); });
+                    toggle("Sabers", "Show the sabers.", camera->visible.sabers, [](auto& c, auto v) { c.visible.sabers = v; });
+                    toggle("Debris", "Show the halves of cut notes.", camera->visible.debris, [](auto& c, auto v) { c.visible.debris = v; });
+                    toggle("Cut particles", "Show the sparks when a note is cut.", camera->visible.cutParticles,
+                           [](auto& c, auto v) { c.visible.cutParticles = v; });
+                    toggle("Game UI", "Show the in-game UI, such as score and combo.", camera->visible.ui,
+                           [](auto& c, auto v) { c.visible.ui = v; });
+                    toggle("Floor", "Show the floor and the platform you stand on.", camera->visible.floor,
+                           [](auto& c, auto v) { c.visible.floor = v; });
+                    toggle("Everything else", "Show the environment and anything not listed above.", camera->visible.everythingElse,
+                           [](auto& c, auto v) { c.visible.everythingElse = v; });
+                    break;
+                case CameraTab::Smoothing:
+                    // Only the settings the camera's type uses (see UpdateView).
+                    if (camera->type == CameraType::Positionable) {
+                        toggle("Follow 360° levels", "On 360° and 90° levels, turn the camera along with the track.",
+                               camera->follow360.enabled, [](auto& c, auto v) { c.follow360.enabled = v; });
+                        number("360° smoothing", "How quickly the camera turns with the track. Higher is faster.",
+                               camera->follow360.smoothing, .5f, 0, 100, [](auto& c, auto v) { c.follow360.smoothing = v; });
+                        break;
+                    }
+                    if (firstPerson) {
+                        number("Position smoothing", "How quickly the camera catches up when your head moves. Lower is smoother.",
+                               camera->smoothFollow.position, .5f, 0, 100, [](auto& c, auto v) { c.smoothFollow.position = v; });
+                        number("Rotation smoothing", "How quickly the camera catches up when your head turns. Lower is smoother.",
+                               camera->smoothFollow.rotation, .5f, 0, 100, [](auto& c, auto v) { c.smoothFollow.rotation = v; });
+                    }
+                    toggle("Pivoting offset", "On: the position offset turns with your head. Off: it keeps the world's directions.",
+                           camera->smoothFollow.pivotingOffset, [](auto& c, auto v) { c.smoothFollow.pivotingOffset = v; });
+                    if (firstPerson) LimitRows(rows, *camera);
+                    break;
+                case CameraTab::Movement: {
+                    if (firstPerson) RowText(rows, "Movement scripts only move positionable cameras.");
+                    toggle("From origin", "On: script positions are world positions. Off: they add to the camera's own position.",
+                           camera->movement.fromOrigin, [](auto& c, auto v) { c.movement.fromOrigin = v; });
+                    std::vector<std::string> names;
+                    for (auto const& entry : scripts) names.push_back(entry.first);
+                    for (auto const& name : camera->movement.scripts)
+                        if (!Contains(names, name)) names.push_back(name);
+                    if (names.empty()) RowText(rows, "No movement scripts found.");
+                    for (auto const& name : names) {
+                        auto const it = scripts.find(name);
+                        std::string const label = it == scripts.end() ? name + " (missing)" : it->second ? name : name + " (unreadable)";
+                        toggle(label, "Use this script on this camera. With several, one is picked at random each song.",
+                               Contains(camera->movement.scripts, name), [name](auto& c, auto on) {
+                            std::erase(c.movement.scripts, name);
+                            if (on) c.movement.scripts.push_back(name);
+                        });
+                    }
+                    break;
+                }
             }
         }
 
-        void SceneSettings(Transform* parent) {
-            auto rows = BSML::Lite::CreateScrollableSettingsContainer(parent);
-            std::vector<SceneChoice> options;
-            for (auto const& [label, type] : {std::pair{"Menu", SceneType::Menu}, {"Playing", SceneType::Playing},
-                                            {"Playing 360°", SceneType::Playing360}, {"Replay", SceneType::Replay}}) {
-                auto const it = setup.scenes.scenes.find(type);
-                options.push_back({label, kSceneNames[int(type)], false, it == setup.scenes.scenes.end() ?
-                                   std::vector<std::string>{} : it->second});
+        // Puts the selected camera in or out of a scene. The page is not rebuilt, so the
+        // toggle keeps its animation.
+        void SceneToggle(GameObject* rows, std::string const& label, std::string const& hint, bool custom,
+                         std::string const& key, bool assigned) {
+            Hint(BSML::Lite::CreateToggle(rows, label, assigned, [this, custom, key](bool value) {
+                if (SetSceneCamera(custom, key, selected, value)) {
+                    Report("");
+                    Reload(true);
+                } else {
+                    Report("Scene assignment could not be saved.");
+                    Refresh(false);
+                }
+            }), hint);
+        }
+
+        // Camera2's per-camera scene list: which scenes show the selected camera.
+        void ScenesPage(GameObject* rows) {
+            auto const camera = CurrentCamera();
+            auto const& scenes = setup.scenes;
+            if (SceneTab(subTab[int(Page::Scenes)]) == SceneTab::Scenes) {
+                if (!camera) {
+                    RowText(rows, "Add a camera to start.");
+                    return;
+                }
+                for (auto const& [label, type, hint] : kScenes) {
+                    auto const it = scenes.scenes.find(type);
+                    SceneToggle(rows, label, hint, false, kSceneNames[int(type)],
+                                it != scenes.scenes.end() && Contains(it->second, camera->name));
+                }
+                RowText(rows, "An empty scene uses the next one: 360° > Playing > Menu.");
+                RowText(rows, "An empty Menu shows every camera.");
+                return;
             }
-            std::vector<std::string> activeOptions{"Automatic"};
+
+            std::vector<std::string> activeLabels{"Automatic"};
             std::vector<std::string> activeKeys{""};
-            for (auto const& [key, cameras] : setup.scenes.customScenes) {
-                options.push_back({"Custom · " + key, key, true, cameras});
-                if (std::ranges::none_of(cameras, [this](auto const& name) {
-                        return std::ranges::find(setup.cameras, name, &CameraConfig::name) != setup.cameras.end();
-                    })) continue;
-                activeOptions.push_back("Custom · " + key);
-                activeKeys.push_back(key);
+            for (auto const& entry : scenes.customScenes) {
+                activeLabels.push_back(entry.first);
+                activeKeys.push_back(entry.first);
             }
-            size_t const pickedActive = size_t(std::ranges::find(activeKeys, SelectedCustomScene()) - activeKeys.begin());
-            Choice(rows->get_transform(), "Active scene", activeOptions, pickedActive < activeKeys.size() ? pickedActive : 0, [this, activeKeys](size_t i) {
+            size_t const active = size_t(std::ranges::find(activeKeys, SelectedCustomScene()) - activeKeys.begin());
+            Choice(rows->get_transform(), "Active scene",
+                   "Automatic picks Menu, Playing or 360° by what you're doing. A custom scene uses its cameras everywhere until the game restarts.",
+                   std::move(activeLabels), active < activeKeys.size() ? active : 0, [this, activeKeys](size_t i) {
                 SelectCustomScene(activeKeys[i]);
                 SyncMenuOutput(config, setup);
             });
-
-            auto add = BSML::Lite::CreateUIButton(rows, "Add custom scene", [this] {
+            RowButton(rows, "Add custom scene", "Create a named group of cameras that you can switch to.", [this] {
                 OpenDialog("Add custom scene", "", true, "Add", [this](auto const& name) {
                     if (!AddCustomScene(name)) return false;
-                    customScene = true;
-                    scene = name;
                     Refresh(true);
                     return true;
                 });
             });
-            add->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_preferredHeight(7);
-
-            std::vector<std::string> labels;
-            size_t picked = 0;
-            for (size_t i = 0; i < options.size(); ++i) {
-                labels.push_back(options[i].label);
-                if (options[i].key == scene && options[i].custom == customScene) picked = i;
+            if (scenes.customScenes.empty()) {
+                RowText(rows, "No custom scenes yet.");
+                return;
             }
-            Choice(rows->get_transform(), "Assign cameras to", labels, picked, [this, options](size_t i) {
-                scene = options[i].key;
-                customScene = options[i].custom;
+            if (!camera) return;
+            for (auto const& [key, cameras] : scenes.customScenes)
+                SceneToggle(rows, key, "Use this camera while this custom scene is active.", true, key, Contains(cameras, camera->name));
+        }
+
+        void RecordingPage(GameObject* rows) {
+            switch (RecordingTab(subTab[int(Page::Recording)])) {
+                case RecordingTab::Video: {
+                    Hint(BSML::Lite::CreateToggle(rows, "Record songs", config.enabled, [this](bool value) {
+                        ChangeOutput([=](Config& c) { c.enabled = value; });
+                    }), "Record a video of every song you play, saved to " + config.outputDir + ".");
+                    constexpr std::array<std::pair<int, int>, 4> sizes{{{848, 480}, {1280, 720}, {1920, 1080}, {2560, 1440}}};
+                    std::vector<std::string> resolutions;
+                    size_t current = sizes.size();
+                    for (size_t i = 0; i < sizes.size(); ++i) {
+                        auto const [w, h] = sizes[i];
+                        if (w == config.width && h == config.height) current = i;
+                        // ASCII only: Choice matches the label the dropdown returns, and "×" did not match.
+                        resolutions.push_back(std::to_string(w) + " x " + std::to_string(h));
+                    }
+                    if (current == sizes.size())
+                        resolutions.push_back(std::to_string(config.width) + " x " + std::to_string(config.height));
+                    Choice(rows->get_transform(), "Resolution", "Video size in pixels. Higher is sharper but costs more performance.",
+                           std::move(resolutions), current, [this, sizes](size_t i) {
+                        if (i < sizes.size()) ChangeOutput([size = sizes[i]](Config& c) { c.width = size.first; c.height = size.second; }, true);
+                    });
+                    constexpr std::array rates{30, 60};
+                    std::vector<std::string> frameRates;
+                    for (int rate : rates) frameRates.push_back(std::to_string(rate) + " FPS");
+                    auto const rate = size_t(std::ranges::find(rates, config.fps) - rates.begin());
+                    if (rate == rates.size()) frameRates.push_back(std::to_string(config.fps) + " FPS");
+                    Choice(rows->get_transform(), "Frame rate", "Video frames per second. 60 is smoother but costs more performance.",
+                           std::move(frameRates), rate, [this, rates](size_t i) {
+                        if (i < rates.size()) ChangeOutput([fps = rates[i]](Config& c) { c.fps = fps; }, true);
+                    });
+                    Hint(BSML::Lite::CreateIncrementSetting(rows, "Bitrate (Mbps)", 1, .5f, float(config.bitrate) / 1'000'000, 1, 40,
+                        [this](float value) { ChangeOutput([=](Config& c) { c.bitrate = int(value * 1'000'000); }); }),
+                         "Video quality. Higher looks better but makes bigger files.");
+                    if (config.width >= 1920 && config.fps >= 60)
+                        RowText(rows, "High resolution at 60 FPS or more may drop headset frames.");
+                    break;
+                }
+                case RecordingTab::Audio:
+                    Hint(BSML::Lite::CreateToggle(rows, "Record game audio", config.audio, [this](bool value) {
+                        ChangeOutput([=](Config& c) { c.audio = value; });
+                    }), "Include the game's sound in the video.");
+                    break;
+                case RecordingTab::Preview:
+                    Choice(rows->get_transform(), "World preview",
+                           "A screen in the world showing the video output. 'Menus and songs' keeps it while you play.",
+                           {"Hidden", "Menus", "Menus and songs"}, size_t(config.preview),
+                           [this](size_t i) { ChangeOutput([=](Config& c) { c.preview = PreviewVisibility(i); }); });
+                    break;
+            }
+        }
+
+        void ScriptsPage(GameObject* rows) {
+            if (scripts.empty()) {
+                RowText(rows, "No scripts. Copy Camera2 or CameraPlus scripts to BeatCam/MovementScripts.");
+                return;
+            }
+            for (auto const& [name, script] : scripts) {
+                std::string line = name + " · ";
+                if (!script) {
+                    line += "unreadable";
+                } else {
+                    line += std::format("{} keyframes · {:.1f} s", script->frames.size(), script->duration);
+                    if (script->loop) line += " · loops";
+                    if (script->syncToSong) line += " · song-synced";
+                }
+                std::string users;
+                for (auto const& camera : setup.cameras)
+                    if (Contains(camera.movement.scripts, name)) users += (users.empty() ? "" : ", ") + camera.name;
+                if (!users.empty()) line += " · used by " + users;
+                RowText(rows, line);
+            }
+        }
+
+        void BuildShell() {
+            tabSize = StockSettingsTabSize();
+            auto root = Panel(center, 0, 0, 1, 1);
+            BSML::parse_and_construct(kPageTabs, root);
+            tabs = root->GetComponentInChildren<BSML::TabSelector*>();
+            SizeTopTabs(tabs.ptr(), tabSize);
+            for (auto tab : tabs->tabs)
+                Place(tab->get_transform().cast<RectTransform>(), .07f, .08f, .93f, .83f);
+            std::function<void(UnityW<HMUI::SegmentedControl>, int)> onSelect = [this](auto, int index) {
+                if (page == Page(index)) return;
+                StopMoving();
+                page = Page(index);
+                Report("");
                 rebuild = true;
-            });
-            auto const& assignment = options[picked];
-            if (assignment.cameras.empty()) {
-                if (assignment.custom) RowText(rows, "Assign a camera to activate this scene.");
-                else if (assignment.key == "Menu") RowText(rows, "Empty Menu uses all cameras.");
-                else RowText(rows, "Empty scenes use the next automatic match.");
-            }
-            for (auto const& camera : setup.cameras) {
-                bool const assigned = std::ranges::find(assignment.cameras, camera.name) != assignment.cameras.end();
-                BSML::Lite::CreateToggle(rows, camera.name, assigned, [this, assignment, name = camera.name](bool value) {
-                    bool const saved = SetSceneCamera(assignment.custom, assignment.key, name, value);
-                    Report(saved ? "" : "Scene assignment could not be saved.");
-                    Refresh(saved);
-                });
-            }
+            };
+            tabs->textSegmentedControl->add_didSelectCellEvent(
+                custom_types::MakeDelegate<System::Action_2<UnityW<HMUI::SegmentedControl>, int>*>(onSelect));
+            statusText = Label(root, status, 3.1f, .07f, .02f, .93f, .075f);
         }
 
-        void OutputSettings(Transform* parent) {
-            auto rows = BSML::Lite::CreateScrollableSettingsContainer(parent);
-            BSML::Lite::CreateToggle(rows, "Record songs", config.enabled, [this](bool value) {
-                ChangeOutput([=](Config& c) { c.enabled = value; });
-            });
-            BSML::Lite::CreateToggle(rows, "Record game audio", config.audio, [this](bool value) {
-                ChangeOutput([=](Config& c) { c.audio = value; });
-            });
-            constexpr std::array<std::pair<int, int>, 4> sizes{{{848, 480}, {1280, 720}, {1920, 1080}, {2560, 1440}}};
-            std::vector<std::string> resolutions;
-            size_t current = sizes.size();
-            for (size_t i = 0; i < sizes.size(); ++i) {
-                auto const [w, h] = sizes[i];
-                if (w == config.width && h == config.height) current = i;
-                resolutions.push_back(std::to_string(w) + " × " + std::to_string(h));
-            }
-            if (current == sizes.size())
-                resolutions.push_back(std::to_string(config.width) + " × " + std::to_string(config.height));
-            Choice(rows->get_transform(), "Resolution", std::move(resolutions), current, [this, sizes](size_t i) {
-                if (i < sizes.size()) ChangeOutput([size = sizes[i]](Config& c) { c.width = size.first; c.height = size.second; }, true);
-            });
-            constexpr std::array rates{30, 60};
-            std::vector<std::string> frameRates;
-            for (int rate : rates) frameRates.push_back(std::to_string(rate) + " FPS");
-            auto const rate = size_t(std::ranges::find(rates, config.fps) - rates.begin());
-            if (rate == rates.size()) frameRates.push_back(std::to_string(config.fps) + " FPS");
-            Choice(rows->get_transform(), "Frame rate", std::move(frameRates), rate, [this, rates](size_t i) {
-                if (i < rates.size()) ChangeOutput([fps = rates[i]](Config& c) { c.fps = fps; }, true);
-            });
-            BSML::Lite::CreateIncrementSetting(rows, "Bitrate (Mbps)", 1, .5f, float(config.bitrate) / 1'000'000, 1, 40,
-                [this](float value) { ChangeOutput([=](Config& c) { c.bitrate = int(value * 1'000'000); }); });
-            Choice(rows->get_transform(), "World preview", {"Hidden", "Menus", "Menus and songs"}, size_t(config.preview), [this](size_t i) {
-                ChangeOutput([=](Config& c) { c.preview = PreviewVisibility(i); });
-            });
-            if (config.width >= 1920 && config.fps >= 60)
-                RowText(rows, "High resolution at 60 FPS or more may drop headset frames.");
-        }
-
+        // Center screen: the current page with its sub tabs.
         void Build() {
-            CloseCameraPreview();
-            moving = false;
+            rebuild = false;
+            if (!tabs) BuildShell();
             if (modal) {
                 Object::Destroy(modal->get_gameObject());
                 modal = nullptr;
             }
-            for (auto* panel : {&centerContent, &sideContent}) {
-                if (!*panel) continue;
-                (*panel)->SetActive(false);
-                Object::Destroy(panel->ptr());
-            }
-            auto root = Panel(center, 0, 0, 1, 1);
-            centerContent = root->get_gameObject();
-            char const* pages[]{"Cameras", "Scenes", "Output"};
-            for (int i = 0; i < 3; ++i) {
-                auto button = Button(root, pages[i], .09f + .28f * i, .84f, .35f + .28f * i, .95f, [this, i] {
-                    page = Page(i);
+            RemovePanel(centerContent);
+            auto body = Panel(tabs->tabs[int(page)]->get_transform(), 0, 0, 1, 1);
+            centerContent = body->get_gameObject();
+            RectTransform* area = body;
+            if (auto names = SubTabs(page); !names.empty()) {
+                float const height = std::max(4.5f, tabSize.y * .7f);
+                SubTabBar(body, std::move(names), height, subTab[int(page)], [this](int index) {
+                    if (subTab[int(page)] == index) return;
+                    StopMoving();
+                    subTab[int(page)] = index;
                     Report("");
                     rebuild = true;
                 });
-                button->set_interactable(Page(i) != page);
+                area = Panel(body, 0, 0, 1, 1);
+                area->set_offsetMax(Vector2(0, -(height + 1.5f)));
             }
-            statusText = Label(root, status, 3.1f, .07f, .025f, .93f, .10f);
-            auto body = Panel(root, 0, .10f, 1, .83f);
+            auto rows = SettingsRows(area);
             switch (page) {
-                case Page::Cameras:
-                    CameraPanel();
-                    CameraSettings(body);
-                    break;
-                case Page::Scenes: SceneSettings(body); break;
-                case Page::Output: OutputSettings(body); break;
+                case Page::Cameras: CameraPage(rows); break;
+                case Page::Scenes: ScenesPage(rows); break;
+                case Page::Recording: RecordingPage(rows); break;
+                case Page::Scripts: ScriptsPage(rows); break;
             }
         }
     };
@@ -507,10 +865,12 @@ namespace BeatCam::Settings {
 
 namespace BeatCam {
     void SettingsView::LateUpdate() {
-        if (!menu || !menu->active || !menu->rebuild) return;
-        menu->rebuild = false;
+        if (!menu || !menu->active) return;
         try {
-            menu->Build();
+            // The preview first: it resets the move handle that the center's button shows.
+            if (menu->rebuildPreview) menu->BuildPreview();
+            if (menu->rebuildList) menu->BuildCameraList();
+            if (menu->rebuild) menu->Build();
         } catch (std::exception const& error) {
             ERROR("Could not build the BeatCam settings: {}", error.what());
             menu->Report("BeatCam settings could not be displayed.");
@@ -519,7 +879,8 @@ namespace BeatCam {
 
     void SettingsView::OnDestroy() {
         CloseCameraPreview();
-        if (menu && menu->side) Object::Destroy(menu->side->get_gameObject());
+        if (menu && menu->cameraListView) Object::Destroy(menu->cameraListView->get_gameObject());
+        if (menu && menu->previewView) Object::Destroy(menu->previewView->get_gameObject());
         delete menu;
         menu = nullptr;
         auto method = il2cpp_utils::il2cpp_type_check::MetadataGetter<&HMUI::ViewController::OnDestroy>::methodInfo();
@@ -531,12 +892,14 @@ namespace BeatCam {
             set_showBackButton(true);
             SetTitle("BeatCam", HMUI::ViewController::AnimationType::In);
             view = BSML::Helpers::CreateViewController<SettingsView*>();
-            auto side = BSML::Helpers::CreateViewController();
-            view->menu = new Settings::Menu{view->get_transform(), side};
-            ProvideInitialViewControllers(view, side, nullptr, nullptr, nullptr);
+            auto cameraList = BSML::Helpers::CreateViewController();
+            auto preview = BSML::Helpers::CreateViewController();
+            view->menu = new Settings::Menu{view->get_transform(), cameraList, preview};
+            // Preview on the left, cameras on the right; both stay up on every page.
+            ProvideInitialViewControllers(view, preview, cameraList, nullptr, nullptr);
         }
         view->menu->active = true;
-        view->menu->Refresh(true);
+        view->menu->RefreshAll(true);
     }
 
     void SettingsFlow::DidDeactivate(bool, bool) {
