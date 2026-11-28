@@ -70,12 +70,12 @@ namespace BeatCam {
 
         void LogStats(SpectatorState& s) {
             auto& v = s.frameTimes;
-            float const minDt = *std::min_element(v.begin(), v.end());
             float const maxDt = *std::max_element(v.begin(), v.end());
-            // A frame 1.5x the shortest one in the window is a missed headset frame.
-            auto const longFrames = std::count_if(v.begin(), v.end(), [&](float dt) { return dt > minDt * 1.5f; });
-            INFO("S1: {:.1f} fps, worst {:.1f} ms, {} long frames (>{:.1f} ms), {} spectator renders, Render() {:.2f} ms CPU",
-                 v.size() / s.windowTime, maxDt * 1000, longFrames, minDt * 1500, s.renders,
+            // No per-frame "missed" count: OpenXR pacing lets a slow main-thread frame borrow from
+            // the next, so deltaTime alternates without any dropped headset frame. A drop shows as
+            // fps below the refresh rate; GPU-side drops need OVR Metrics Tool.
+            INFO("S1: {:.1f} fps, worst {:.1f} ms, {} spectator renders, Render() {:.2f} ms CPU",
+                 v.size() / s.windowTime, maxDt * 1000, s.renders,
                  s.renders ? s.renderCpuMs / s.renders : 0.0);
             v.clear();
             s.windowTime = 0;
@@ -155,13 +155,15 @@ namespace BeatCam {
         state->recording = StartRecording(c);
         if (!state->recording || !c.audio) return;
 
-        AudioListener* listener = main->get_gameObject()->GetComponent<AudioListener*>();
-        if (!listener) {
-            auto all = Object::FindObjectsOfType<AudioListener*>();
-            if (all.size() > 0) listener = all[0];
+        // Unity mixes through the one active and enabled listener; a filter on any other is never called.
+        AudioListener* listener = nullptr;
+        for (auto l : Object::FindObjectsOfType<AudioListener*>()) {
+            bool const live = l->get_isActiveAndEnabled();
+            INFO("S4: AudioListener on '{}' (active and enabled: {})", static_cast<std::string>(l->get_gameObject()->get_name()), live);
+            if (live && !listener) listener = l;
         }
         if (!listener) {
-            WARNING("S4: no AudioListener found; recording video only");
+            WARNING("S4: no active AudioListener found; recording video only");
             return;
         }
         SetAudioTarget(state->recording);

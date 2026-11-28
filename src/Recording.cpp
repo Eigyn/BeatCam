@@ -152,6 +152,8 @@ namespace BeatCam {
             if (audio) Drain(audio, audioTrack, 0);
 
             if (audio && !audioSeen && ElapsedNs() > kAudioWaitNs) DropAudio("S4: no OnAudioFilterRead callbacks");
+            // The audio format can arrive before the first samples do (see TryStartMuxer).
+            TryStartMuxer();
 
             if (stopRequested) {
                 int64_t now = MonotonicNs();
@@ -232,7 +234,9 @@ namespace BeatCam {
     }
 
     void Recording::TryStartMuxer() {
-        if (muxerStarted || !videoTrack.format || (audio && !audioTrack.format)) return;
+        // The AAC encoder reports its format before any input, so also wait for real audio;
+        // otherwise a dropped audio stream leaves an empty track in the file.
+        if (muxerStarted || !videoTrack.format || (audio && (!audioTrack.format || !audioSeen))) return;
         videoTrack.index = AMediaMuxer_addTrack(muxer, videoTrack.format);
         if (audio) audioTrack.index = AMediaMuxer_addTrack(muxer, audioTrack.format);
         if (videoTrack.index < 0 || (audio && audioTrack.index < 0) || AMediaMuxer_start(muxer) != AMEDIA_OK) {
