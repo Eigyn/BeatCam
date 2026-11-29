@@ -735,6 +735,9 @@ namespace BeatCam::Settings {
             }
             layerText = Label(root, "", 3.6f, .79f, .06f, .89f, .20f);
             ShowLayer();
+
+            // Under the list: the mod and the version in its qpm.json, as players report it.
+            Label(root, std::string("BeatCam v") + VERSION, 3, .02f, -.10f, .66f, -.01f)->set_color(Color(1, 1, 1, .5f));
         }
 
         void ShowLayer() {
