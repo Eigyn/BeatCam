@@ -249,6 +249,8 @@ static void CanvasTests() {
     Check(a.width == b.width && a.height == b.height, "moving keeps the pixel size");
     auto const odd = ToPixels({0.6667f, 0, 0.3333f, 1}, 1280, 720);
     Check(odd.x + odd.width <= 1280 && odd.width == 427, "rounding never spills past the edge");
+    Check(PortraitWidth(1280, 720) == 400 && PortraitWidth(1920, 1080) == 608 && PortraitWidth(2560, 1440) == 816,
+          "portrait videos are the middle 9:16 in encoder-friendly widths");
 }
 
 int main() {

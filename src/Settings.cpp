@@ -474,9 +474,10 @@ namespace BeatCam::Settings {
                 rebuild = true;
                 return;
             }
-            bool const resized = config.width != edited.width || config.height != edited.height || config.fps != edited.fps;
-            bool const sync = resized || config.preview != edited.preview || config.portraitCapture != edited.portraitCapture ||
-                              config.showPortrait != edited.showPortrait;
+            // Portrait changes the video's shape.
+            bool const resized = config.width != edited.width || config.height != edited.height || config.fps != edited.fps ||
+                                 config.portrait != edited.portrait;
+            bool const sync = resized || config.preview != edited.preview;
             // A running video keeps its size and frame rate, so it ends here and a new one can start.
             bool const saved = resized && ManualRecordingActive();
             if (saved) StopManualRecording();
@@ -1012,10 +1013,14 @@ namespace BeatCam::Settings {
                 ChangeOutput([size = CanvasLayout::kSizes[i]](Config& c) { c.width = size.width; c.height = size.height; }, true);
                 rebuildPreview = true;
             });
-            Hint(BSML::Lite::CreateToggle(rows, "Show Portrait", config.showPortrait, [this](bool value) {
-                ChangeOutput([=](Config& c) { c.showPortrait = value; });
+            Hint(BSML::Lite::CreateToggle(rows, "Portrait", config.portrait, [this](bool value) {
+                ChangeOutput([=](Config& c) { c.portrait = value; }, true);
                 rebuildPreview = true;
-            }), "Draws two lines on the preview around what the Quest recorder or a streaming app captures when set to portrait.");
+            }), "If you are going to record or stream in portrait (9:16), toggle this mode on. Anything inside both the yellow "
+                "lines is seen and anything outside isn't.\n\nNote: The Recording tabs record button will record in portrait "
+                "mode with this setting toggled.");
+            if (config.portrait)
+                RowText(rows, "Portrait shows about a third of the canvas, so 1440p looks sharpest.");
             auto reset = BSML::Lite::CreateUIButton(rows, "Reset all settings to default", [this] { ResetAll(); });
             Hint(reset, "Every BeatCam setting back to a fresh install: one Main camera, the default scenes and recording "
                         "settings. Movement scripts stay.");
@@ -1066,12 +1071,6 @@ namespace BeatCam::Settings {
                     Hint(BSML::Lite::CreateIncrementSetting(rows, "Bitrate (Mbps)", 1, .5f, float(config.bitrate) / 1'000'000, 1, 40,
                         [this](float value) { ChangeOutput([=](Config& c) { c.bitrate = int(value * 1'000'000); }); }),
                          "Video quality. Higher looks better but makes bigger files.");
-                    Hint(BSML::Lite::CreateToggle(rows, "Record in portrait mode", config.portraitCapture, [this](bool value) {
-                        ChangeOutput([=](Config& c) { c.portraitCapture = value; }, true);
-                    }), "Turn on when the Quest recorder or a streaming app is set to portrait: the middle of the canvas, between "
-                        "Show Portrait's lines, fills the tall frame. BeatCam's own videos stay 16:9.");
-                    if (config.portraitCapture)
-                        RowText(rows, "Portrait shows about a third of the canvas, stretched to fill the frame, so 1440p looks sharpest.");
                     if (config.width >= 1920 && config.fps >= 60)
                         RowText(rows, "High resolution at 60 FPS or more may drop headset frames.");
                     break;

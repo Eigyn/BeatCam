@@ -47,8 +47,7 @@ namespace BeatCam {
         set("gameVolume", c.gameVolume);
         set("microphoneVolume", c.microphoneVolume);
         set("preview", int(c.preview));
-        set("portraitCapture", c.portraitCapture);
-        set("showPortrait", c.showPortrait);
+        set("portrait", c.portrait);
         set("width", c.width);
         set("height", c.height);
         set("fps", c.fps);
@@ -105,8 +104,7 @@ namespace BeatCam {
         int preview = 0;
         ReadNumber(doc, "preview", preview, 0, int(PreviewVisibility::MenusAndSongs));
         c.preview = PreviewVisibility(preview);
-        ReadBool(doc, "portraitCapture", c.portraitCapture);
-        ReadBool(doc, "showPortrait", c.showPortrait);
+        ReadBool(doc, "portrait", c.portrait);
         ReadNumber(doc, "height", c.height, 240, 1440);
         ReadNumber(doc, "fps", c.fps, 1, 72);
         ReadNumber(doc, "bitrate", c.bitrate, 1'000'000, 40'000'000);

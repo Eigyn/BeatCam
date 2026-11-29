@@ -22,6 +22,13 @@ namespace BeatCam::CanvasLayout {
         return *best;
     }
 
+    // A portrait (9:16) video of the canvas is its middle at full height. The width is a multiple of
+    // 16 for the encoder, so it can be a few pixels off 9:16.
+    constexpr int PortraitWidth(int width, int height) {
+        int const w = int(height * 9.0 / 16 / 16 + .5) * 16;
+        return w < width ? w : width;
+    }
+
     // A camera's part of the canvas as fractions of it, x and y from the lower-left corner.
     struct Area {
         float x = 0, y = 0, width = 1, height = 1;

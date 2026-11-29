@@ -184,8 +184,26 @@ namespace BeatCam {
             return buf;
         }
 
+        // A video's frame: the canvas, or in portrait mode its middle 9:16 starting offsetX in.
+        struct VideoFrame {
+            int width, height, offsetX;
+        };
+
+        VideoFrame RecordingFrame(Config const& c) {
+            if (!c.portrait) return {c.width, c.height, 0};
+            int const w = CanvasLayout::PortraitWidth(c.width, c.height);
+            return {w, c.height, (c.width - w) / 2};
+        }
+
+        // The cameras' layers placed in that frame; parts outside it are cropped (see RenderBridge Composite).
+        std::vector<FrameLayer> InFrame(std::vector<FrameLayer> layers, VideoFrame const& frame) {
+            for (auto& l : layers) l.x -= frame.offsetX;
+            return layers;
+        }
+
         std::shared_ptr<Recording> StartRecording(Config const& c) {
-            RecordingSettings s{c.width, c.height, c.fps, c.bitrate, c.audio || c.microphone, AudioSettings::get_outputSampleRate(), ""};
+            auto const frame = RecordingFrame(c);
+            RecordingSettings s{frame.width, frame.height, c.fps, c.bitrate, c.audio || c.microphone, AudioSettings::get_outputSampleRate(), ""};
             s.gameAudio = c.audio;
             s.microphone = c.microphone;
             Recording::SetVolumes(c.gameVolume / 100.0f, c.microphoneVolume / 100.0f);
@@ -229,15 +247,16 @@ namespace BeatCam {
             manualRecording.reset();
         }
 
-        void FeedManualRecording(std::vector<FrameLayer> const& layers, int width, int height) {
+        void FeedManualRecording(std::vector<FrameLayer> const& layers, Config const& config) {
             if (!manualRecording) return;
             if (!manualRecording->AcceptsVideoFrames()) {
                 EndManualRecording(false);  // the encoder stopped (error or full storage)
                 return;
             }
-            // Cameras sized for another output would land in the wrong place in this video.
-            if (manualRecording->Width() != width || manualRecording->Height() != height) return;
-            RenderBridge::QueueFrame(manualRecording, layers, manualRecording->VideoFramePtsNs());
+            // Cameras laid out for another output would land in the wrong place in this video.
+            auto const frame = RecordingFrame(config);
+            if (manualRecording->Width() != frame.width || manualRecording->Height() != frame.height) return;
+            RenderBridge::QueueFrame(manualRecording, InFrame(layers, frame), manualRecording->VideoFramePtsNs());
         }
 
         void LogStats(SpectatorState& s) {
@@ -307,7 +326,7 @@ namespace BeatCam {
         // A portrait recorder shows the canvas's middle 9:16 at full height (see XrCapture): the x
         // positions of its edges as fractions of a width x height canvas, when the lines are on.
         std::vector<float> PortraitGuides(Config const& config, int width, int height) {
-            if (!config.showPortrait) return {};
+            if (!config.portrait) return {};
             float const half = std::min(1.0f, height * 9.0f / 16 / width) / 2;
             return {.5f - half, .5f + half};
         }
@@ -554,8 +573,8 @@ namespace BeatCam {
             if (!kReplaceCapture || output.views.empty()) return;
             std::vector<FrameLayer> layers;
             for (auto view : ByLayer(output.views)) layers.push_back(view->layer);
-            FeedManualRecording(layers, output.config.width, output.config.height);
-            XrCapture::Show(std::move(layers), output.config.width, output.config.height, output.config.portraitCapture);
+            FeedManualRecording(layers, output.config);
+            XrCapture::Show(std::move(layers), output.config.width, output.config.height, output.config.portrait);
         }
 
         void ClearMenuOutput(SpectatorState& state) {
@@ -1065,9 +1084,10 @@ namespace BeatCam {
             }
             s.renderCpuMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             s.renders++;
-            FeedManualRecording(layers, s.config.width, s.config.height);  // pauses included
-            if (kReplaceCapture) XrCapture::Show(layers, s.config.width, s.config.height, s.config.portraitCapture);
-            if (s.recording && !paused) RenderBridge::QueueFrame(s.recording, std::move(layers), s.recording->VideoFramePtsNs());
+            FeedManualRecording(layers, s.config);  // pauses included
+            if (kReplaceCapture) XrCapture::Show(layers, s.config.width, s.config.height, s.config.portrait);
+            if (s.recording && !paused)
+                RenderBridge::QueueFrame(s.recording, InFrame(std::move(layers), RecordingFrame(s.config)), s.recording->VideoFramePtsNs());
         });
     }
 

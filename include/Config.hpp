@@ -19,10 +19,9 @@ namespace BeatCam {
         int gameVolume = 100;        // 0..100
         int microphoneVolume = 200;  // 0..400
         PreviewVisibility preview = PreviewVisibility::Hidden;
-        // The headset's recorder or stream is set to portrait: the middle of BeatCam's frame fills it.
-        bool portraitCapture = false;
-        // The previews mark what a portrait recorder or stream would show.
-        bool showPortrait = false;
+        // Recording or streaming in 9:16: the previews mark the canvas's middle 9:16, which fills the
+        // headset's recorder and streams, and BeatCam's own videos are that part alone.
+        bool portrait = false;
         // The canvas, one of CanvasLayout::kSizes.
         int width = 1280;
         int height = 720;
