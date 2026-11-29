@@ -42,6 +42,9 @@ namespace BeatCam {
         set("enabled", c.enabled);
         set("renderEnabled", c.renderEnabled);
         set("audio", c.audio);
+        set("microphone", c.microphone);
+        set("gameVolume", c.gameVolume);
+        set("microphoneVolume", c.microphoneVolume);
         set("preview", int(c.preview));
         set("width", c.width);
         set("height", c.height);
@@ -83,6 +86,9 @@ namespace BeatCam {
         ReadBool(doc, "enabled", c.enabled);
         ReadBool(doc, "renderEnabled", c.renderEnabled);
         ReadBool(doc, "audio", c.audio);
+        ReadBool(doc, "microphone", c.microphone);
+        ReadNumber(doc, "gameVolume", c.gameVolume, 0, 100);
+        ReadNumber(doc, "microphoneVolume", c.microphoneVolume, 0, 400);
         int preview = 0;
         ReadNumber(doc, "preview", preview, 0, int(PreviewVisibility::MenusAndSongs));
         c.preview = PreviewVisibility(preview);

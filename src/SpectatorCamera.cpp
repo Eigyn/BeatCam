@@ -181,7 +181,10 @@ namespace BeatCam {
         }
 
         std::shared_ptr<Recording> StartRecording(Config const& c) {
-            RecordingSettings s{c.width, c.height, c.fps, c.bitrate, c.audio, AudioSettings::get_outputSampleRate(), ""};
+            RecordingSettings s{c.width, c.height, c.fps, c.bitrate, c.audio || c.microphone, AudioSettings::get_outputSampleRate(), ""};
+            s.gameAudio = c.audio;
+            s.microphone = c.microphone;
+            Recording::SetVolumes(c.gameVolume / 100.0f, c.microphoneVolume / 100.0f);
             std::string const file = "/BeatCam_" + Timestamp() + ".mp4";
             s.path = c.outputDir + file;
             if (auto r = Recording::Start(s)) return r;
@@ -195,6 +198,9 @@ namespace BeatCam {
 
         std::shared_ptr<Recording> manualRecording;
         SafePtrUnity<ManualRecorder> manualHost;
+        // The last listener tapped and its tap, so ManualRecorder::Update only searches when they change.
+        SafePtrUnity<AudioListener> tappedListener;
+        SafePtrUnity<AudioTap> activeTap;
 
         // The tap on the active listener, added if it has none. Unity mixes through the one active
         // and enabled listener; a filter on any other is never called.
@@ -202,8 +208,11 @@ namespace BeatCam {
             for (auto l : Object::FindObjectsOfType<AudioListener*>()) {
                 if (!l->get_isActiveAndEnabled()) continue;
                 auto go = l->get_gameObject();
-                if (auto tap = go->GetComponent<AudioTap*>()) return tap;
-                return go->AddComponent<AudioTap*>();
+                AudioTap* tap = go->GetComponent<AudioTap*>();
+                if (!tap) tap = go->AddComponent<AudioTap*>();
+                tappedListener = l;
+                activeTap = tap;
+                return tap;
             }
             return nullptr;
         }
@@ -580,7 +589,6 @@ namespace BeatCam {
             }
             // Right away, so recordings never flash the game's view while cameras are rebuilt.
             ShowMenuCapture(output);
-            if (manualRecording) TapActiveListener();  // back in the menu, its listener carries the sound
             if (output.views.empty()) XrCapture::Stop();
             if (config.preview != PreviewVisibility::Hidden) output.outputPreview = ShowOutput(output, false);
         });
@@ -616,9 +624,10 @@ namespace BeatCam {
             auto const config = LoadConfig();
             manualRecording = StartRecording(config);
             if (!manualRecording) return;
-            if (config.audio) {
-                if (TapActiveListener()) SetAudioTarget(manualRecording);
-                else WARNING("No active AudioListener; recording video only");
+            // The game audio also paces the microphone. ManualRecorder::Update keeps it tapped.
+            if (config.audio || config.microphone) {
+                SetAudioTarget(manualRecording);
+                TapActiveListener();
             }
             if (!manualHost) {
                 auto go = GameObject::New_ctor("BeatCam Manual Recording");
@@ -634,6 +643,13 @@ namespace BeatCam {
     }
 
     bool ManualRecordingActive() { return manualRecording != nullptr; }
+
+    void ManualRecorder::Update() {
+        // Scene loads switch the active listener, and a level's tap goes with its spectator, so
+        // follow whichever is active; otherwise the recording loses the game audio around loads.
+        if (!manualRecording || (tappedListener && tappedListener->get_isActiveAndEnabled() && activeTap)) return;
+        Guard("Following the game audio", [] { TapActiveListener(); });
+    }
 
     void ManualRecorder::OnApplicationPause(bool pauseStatus) {
         Guard("Handling app pause", [&] {
@@ -827,6 +843,13 @@ namespace BeatCam {
         }
         s.head = main->get_transform();
         lastLevelCamera = main;
+        if (song) {
+            // Recordings hold the game audio back by this (see Recording::PushAudio), also later
+            // ones and a Start/Stop recording that is already running.
+            float const latency = std::clamp(float(song->_audioLatency), 0.0f, 0.5f);
+            Recording::SetGameAudioDelay(latency);
+            INFO("Game audio latency {:.0f} ms", latency * 1000);
+        }
         s.setup = LoadCameraSetup();
 
         std::vector<SceneType> candidates;
@@ -896,9 +919,8 @@ namespace BeatCam {
         INFO("Cameras for this song: {}{}", list, Level::is360 ? "(360 level)" : "");
 
         if (showOutput) s.outputPreview = ShowOutput(s, true);
-        if (manualRecording) audioTap = TapActiveListener();  // the manual recording hears this level
         if (!record) return;
-        if (c.audio) {
+        if (c.audio || c.microphone) {
             audioTap = TapActiveListener();
             if (!audioTap) WARNING("No active AudioListener; recording video only");
         }

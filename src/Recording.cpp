@@ -2,6 +2,7 @@
 
 #include <android/native_window.h>
 #include <fcntl.h>
+#include <jni.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
 
@@ -12,6 +13,7 @@
 #include <thread>
 
 #include "logging.hpp"
+#include "scotland2/shared/modloader.h"
 
 namespace BeatCam {
     namespace {
@@ -21,6 +23,9 @@ namespace BeatCam {
         constexpr int64_t kAudioWaitNs = 3'000'000'000;   // give up on audio if no callback by then
         constexpr int64_t kStopTimeoutNs = 5'000'000'000;  // finish the file even if an encoder never ends
         constexpr uint64_t kMinFreeBytes = 500ull << 20;    // don't start a recording that would fill the storage
+
+        std::atomic<float> gameVolume = 1, microphoneVolume = 1;  // see Recording::SetVolumes
+        std::atomic<float> gameAudioDelay = 0;                    // seconds, see Recording::SetGameAudioDelay
 
         int64_t MonotonicNs() {
             timespec ts;
@@ -49,6 +54,33 @@ namespace BeatCam {
                 return nullptr;
             }
             return codec;
+        }
+
+        // A file written straight to storage stays out of Android's media index (the headset's
+        // gallery) until a restart rescans; MediaScannerConnection.scanFile adds it now. Any thread.
+        void AddToGallery(std::string const& path) {
+            JNIEnv* env = nullptr;
+            if (!modloader_jvm) return;
+            bool attached = false;
+            if (modloader_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_EDETACHED) {
+                if (modloader_jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+                attached = true;
+            }
+            jclass thread = env->FindClass("android/app/ActivityThread");
+            jobject app = thread ? env->CallStaticObjectMethod(thread, env->GetStaticMethodID(thread, "currentApplication", "()Landroid/app/Application;")) : nullptr;
+            jclass scanner = env->FindClass("android/media/MediaScannerConnection");
+            jclass string = env->FindClass("java/lang/String");
+            if (!env->ExceptionCheck() && app && scanner && string) {
+                jmethodID scan = env->GetStaticMethodID(scanner, "scanFile",
+                    "(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V");
+                jobjectArray paths = env->NewObjectArray(1, string, env->NewStringUTF(path.c_str()));
+                if (scan && paths) env->CallStaticVoidMethod(scanner, scan, app, paths, nullptr, nullptr);
+            }
+            if (env->ExceptionCheck()) {
+                env->ExceptionClear();
+                WARNING("Could not add {} to the gallery; it shows after a restart", path);
+            }
+            if (attached) modloader_jvm->DetachCurrentThread();
         }
 
         AMediaCodec* CreateAudioEncoder(int sampleRate) {
@@ -102,10 +134,15 @@ namespace BeatCam {
             if (!r->audio) WARNING("Recording without audio: no AAC encoder");
         }
         r->acceptAudio = r->audio != nullptr;
+        if (r->audio && s.microphone) {
+            // The stream closes in Finish, while the worker still holds the recording.
+            Recording* raw = r.get();
+            r->microphone = Microphone::Capture::Open(s.sampleRate, [raw](float const* samples, int frames) { raw->PushMicrophone(samples, frames); });
+        }
 
         std::thread([r] { r->Run(); }).detach();
-        INFO("Recording {}x{}@{} {} kbps, audio {}, to {}", s.width, s.height, s.fps, s.bitrate / 1000,
-             r->audio ? "on" : "off", s.path);
+        INFO("Recording {}x{}@{} {} kbps, game audio {}, microphone {}, to {}", s.width, s.height, s.fps, s.bitrate / 1000,
+             r->audio && s.gameAudio ? "on" : "off", r->microphone ? "on" : "off", s.path);
         return r;
     }
 
@@ -168,15 +205,52 @@ namespace BeatCam {
         int64_t const silence = gap > rate / 5 ? std::min(gap, rate * 10) : 0;
         audioQueue.resize(audioQueue.size() + size_t(silence) * 2, 0);
         audioFramesPushed += silence + frames;
+        thread_local std::vector<float> voice;
+        {
+            std::lock_guard micLock(microphoneMutex);
+            auto const take = std::min(microphoneQueue.size(), size_t(frames));
+            voice.assign(microphoneQueue.begin(), microphoneQueue.begin() + take);
+            microphoneQueue.erase(microphoneQueue.begin(), microphoneQueue.begin() + take);
+        }
+        // The game draws everything late by its audio latency, so notes land when they're heard;
+        // its sound is mixed before that, so it waits here as long to match the picture. The
+        // microphone is live, like the picture. A changed latency resizes the wait at once.
+        size_t const delay = size_t(std::lround(std::max(0.0f, gameAudioDelay.load()) * rate)) * 2;
+        if (gameDelayLine.size() < delay) gameDelayLine.insert(gameDelayLine.begin(), delay - gameDelayLine.size(), 0.0f);
+        else if (gameDelayLine.size() > delay) gameDelayLine.erase(gameDelayLine.begin(), gameDelayLine.end() - delay);
+        for (int i = 0; i < frames; i++) {
+            gameDelayLine.push_back(samples[i * channels]);
+            gameDelayLine.push_back(channels > 1 ? samples[i * channels + 1] : samples[i * channels]);
+        }
+        float const game = settings.gameAudio ? gameVolume.load() : 0.0f;
+        float const mic = microphoneVolume.load();
         size_t const base = audioQueue.size();
         audioQueue.resize(base + size_t(frames) * 2);
         int16_t* out = audioQueue.data() + base;
         for (int i = 0; i < frames; i++) {
-            float l = samples[i * channels];
-            float r = channels > 1 ? samples[i * channels + 1] : l;
+            float const v = size_t(i) < voice.size() ? voice[i] * mic : 0.0f;
+            float const l = gameDelayLine[i * 2] * game + v;
+            float const r = gameDelayLine[i * 2 + 1] * game + v;
             out[i * 2] = int16_t(std::clamp(l, -1.0f, 1.0f) * 32767.0f);
             out[i * 2 + 1] = int16_t(std::clamp(r, -1.0f, 1.0f) * 32767.0f);
         }
+        gameDelayLine.erase(gameDelayLine.begin(), gameDelayLine.begin() + size_t(frames) * 2);
+    }
+
+    void Recording::SetGameAudioDelay(float seconds) { gameAudioDelay = seconds; }
+
+    void Recording::SetVolumes(float game, float microphone) {
+        gameVolume = game;
+        microphoneVolume = microphone;
+    }
+
+    void Recording::PushMicrophone(float const* samples, int frames) {
+        std::lock_guard lock(microphoneMutex);
+        microphoneQueue.insert(microphoneQueue.end(), samples, samples + frames);
+        // Keep the voice close to the game audio: past 0.2 s waiting (the game audio paused or
+        // stalled), keep only the newest 50 ms.
+        size_t const rate = size_t(settings.sampleRate);
+        if (microphoneQueue.size() > rate / 5) microphoneQueue.erase(microphoneQueue.begin(), microphoneQueue.end() - rate / 20);
     }
 
     void Recording::EndVideoInput() {
@@ -326,17 +400,26 @@ namespace BeatCam {
 
     void Recording::Finish() {
         acceptAudio = false;
+        microphone.reset();
+        bool saved = false;
         if (muxerStarted) {
-            if (media_status_t st = AMediaMuxer_stop(muxer); st == AMEDIA_OK)
+            if (media_status_t st = AMediaMuxer_stop(muxer); st == AMEDIA_OK) {
                 INFO("Saved {} ({} video frames, {:.1f} s, audio {})", settings.path, videoFrames, ElapsedNs() / 1e9,
                      audio ? "on" : "off");
-            else
+                saved = true;
+            } else {
                 ERROR("Could not finish {} ({}); the file may not play", settings.path, (int)st);
+            }
         } else {
             WARNING("Nothing was encoded; removing {}", settings.path);
         }
         AMediaMuxer_delete(muxer);
         muxer = nullptr;
+        if (saved) {
+            close(fd);
+            fd = -1;
+            AddToGallery(settings.path);
+        }
         if (video) AMediaCodec_stop(video);
         if (audio) AMediaCodec_stop(audio);
         // fd, codecs and window are released by the destructor (see there).

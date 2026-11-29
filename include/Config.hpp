@@ -13,6 +13,11 @@ namespace BeatCam {
         // false: no spectator render or recording, only frame-time stats (baseline for S1).
         bool renderEnabled = true;
         bool audio = true;
+        // Mix the headset microphone into recordings; needs the game patched with microphone access.
+        bool microphone = false;
+        // Percent. The headset mic records much quieter than the game, hence the boost.
+        int gameVolume = 100;        // 0..100
+        int microphoneVolume = 200;  // 0..400
         PreviewVisibility preview = PreviewVisibility::Hidden;
         int width = 1280;
         int height = 720;

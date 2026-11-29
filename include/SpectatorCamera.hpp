@@ -60,9 +60,11 @@ DECLARE_CLASS_CODEGEN(BeatCam, AudioTap, UnityEngine::MonoBehaviour) {
     DECLARE_INSTANCE_METHOD(void, OnAudioFilterRead, ArrayW<float> data, int channels);
 };
 
-// Lives as long as the game: finishes the manual recording when the app is suspended (it may be
-// killed) and starts a new one on resume.
+// Lives as long as the game: keeps the manual recording on whichever listener is active (it
+// changes at every scene load), finishes the file when the app is suspended (it may be killed)
+// and starts a new one on resume.
 DECLARE_CLASS_CODEGEN(BeatCam, ManualRecorder, UnityEngine::MonoBehaviour) {
+    DECLARE_INSTANCE_METHOD(void, Update);
     DECLARE_INSTANCE_METHOD(void, OnApplicationPause, bool pauseStatus);
 
    public:

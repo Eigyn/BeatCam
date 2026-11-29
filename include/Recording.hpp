@@ -11,6 +11,7 @@
 #include <media/NdkMediaMuxer.h>
 
 #include "MediaClock.hpp"
+#include "Microphone.hpp"
 
 struct ANativeWindow;
 
@@ -20,9 +21,11 @@ namespace BeatCam {
         int height;
         int fps;
         int bitrate;
-        bool audio;
+        bool audio;  // an audio track: game audio, the microphone or both
         int sampleRate;
         std::string path;
+        bool gameAudio = true;
+        bool microphone = false;  // mixed into the audio track when the game can use it
     };
 
     // One MP4 file. Video frames are drawn into InputWindow() on the render thread
@@ -49,8 +52,15 @@ namespace BeatCam {
         // file continues seamlessly on resume. The caller stops submitting frames.
         void SetPaused(bool paused);
 
-        // Audio thread. Interleaved floats; kept as 16-bit stereo.
+        // Audio thread. Interleaved floats; kept as 16-bit stereo. Each call also mixes in the
+        // microphone samples that arrived since, so the voice follows the game audio's clock.
         void PushAudio(float const* samples, int frames, int channels);
+        // Any thread: gains for game audio and the microphone (1 = as captured), applied from the
+        // next samples on in every recording, so a running one follows the settings.
+        static void SetVolumes(float game, float microphone);
+        // Any thread: the game's audio latency (AudioTimeSyncController), which game audio is held
+        // back by so it matches the picture. Kept for later recordings.
+        static void SetGameAudioDelay(float seconds);
         // After the last frame was swapped into InputWindow(). Safe to call more than once.
         void EndVideoInput();
         // Main thread. The worker finishes the file once the video input has ended.
@@ -71,6 +81,7 @@ namespace BeatCam {
         };
 
         Recording() = default;
+        void PushMicrophone(float const* samples, int frames);
         void Run();
         void Drain(AMediaCodec* codec, Track& track, int64_t timeoutUs);
         void FeedAudio(bool endInput);
@@ -105,6 +116,11 @@ namespace BeatCam {
         std::mutex audioMutex;
         std::vector<int16_t> audioQueue;  // guarded by audioMutex
         int64_t audioFramesPushed = 0;    // guarded by audioMutex; includes inserted silence
+        std::vector<float> gameDelayLine;  // guarded by audioMutex; stereo game audio waiting out the latency
+        std::mutex microphoneMutex;
+        std::vector<float> microphoneQueue;  // mono, guarded by microphoneMutex
+        // Closed in Finish; declared after its queue, so it would close before the queue goes away anyway.
+        std::unique_ptr<Microphone::Capture> microphone;
         std::vector<int16_t> audioLocal;  // worker only
         int64_t audioFramesQueued = 0;
         bool audioInputEnded = false;

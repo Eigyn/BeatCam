@@ -31,7 +31,7 @@ add_library(${COMPILE_ID} SHARED ${cpp_file_list} ${inline_hook_c} ${inline_hook
 target_include_directories(${COMPILE_ID} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 # NDK system libraries: video/audio encoding, the render-thread GL bridge, logging.
-target_link_libraries(${COMPILE_ID} PRIVATE -llog -lmediandk -lEGL -lGLESv3 -landroid)
+target_link_libraries(${COMPILE_ID} PRIVATE -llog -lmediandk -lEGL -lGLESv3 -landroid -laaudio)
 
 include(extern.cmake)
 

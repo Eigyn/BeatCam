@@ -17,6 +17,8 @@
 #include "Config.hpp"
 #include "CullingMask.hpp"
 #include "GlobalNamespace/MainSettingsMenuViewController.hpp"
+#include "Microphone.hpp"
+#include "Recording.hpp"
 #include "HMUI/FlowCoordinator.hpp"
 #include "HMUI/SegmentedControlCell.hpp"
 #include "HMUI/TextSegmentedControl.hpp"
@@ -40,6 +42,8 @@
 #include "bsml/shared/BSML/Components/ExternalComponents.hpp"
 #include "bsml/shared/BSML/Components/ScrollView.hpp"
 #include "bsml/shared/BSML/Components/Settings/IncrementSetting.hpp"
+#include "bsml/shared/BSML/Components/Settings/ToggleSetting.hpp"
+#include "UnityEngine/UI/Toggle.hpp"
 #include "bsml/shared/BSML/Components/TabSelector.hpp"
 #include "bsml/shared/Helpers/creation.hpp"
 #include "custom-types/shared/delegate.hpp"
@@ -386,6 +390,7 @@ namespace BeatCam::Settings {
             bool const saved = resized && ManualRecordingActive();
             if (saved) StopManualRecording();
             config = edited;
+            Recording::SetVolumes(config.gameVolume / 100.0f, config.microphoneVolume / 100.0f);  // a running recording follows
             if (sync) SyncMenuOutput(config, setup);
             Report(saved ? "Recording saved: the video size or frame rate changed." : "");
             rebuild = refresh || saved;
@@ -797,11 +802,31 @@ namespace BeatCam::Settings {
                         RowText(rows, "High resolution at 60 FPS or more may drop headset frames.");
                     break;
                 }
-                case RecordingTab::Audio:
+                case RecordingTab::Audio: {
                     Hint(BSML::Lite::CreateToggle(rows, "Record game audio", config.audio, [this](bool value) {
                         ChangeOutput([=](Config& c) { c.audio = value; });
                     }), "Include the game's sound in the video.");
+                    Hint(BSML::Lite::CreateSliderSetting(rows, "Game volume (%)", 5, float(config.gameVolume), 0, 100, .5f, [this](float value) {
+                        ChangeOutput([=](Config& c) { c.gameVolume = int(std::lround(value)); });
+                    }), "How loud the game is in the video. Lower it if your voice gets drowned out.");
+                    auto const access = Microphone::GetAccess();
+                    bool const patched = access != Microphone::Access::NotPatched;
+                    auto microphone = BSML::Lite::CreateToggle(rows, "Enable Microphone", config.microphone && patched, [this](bool value) {
+                        if (value && Microphone::GetAccess() == Microphone::Access::NotAllowed) Microphone::RequestAccess();
+                        ChangeOutput([=](Config& c) { c.microphone = value; }, true);
+                    });
+                    Hint(microphone, "Mix your voice into BeatCam's videos. The Quest recorder and streaming apps record your microphone on their own.");
+                    Hint(BSML::Lite::CreateSliderSetting(rows, "Microphone volume (%)", 10, float(config.microphoneVolume), 0, 400, .5f, [this](float value) {
+                        ChangeOutput([=](Config& c) { c.microphoneVolume = int(std::lround(value)); });
+                    }), "How loud your voice is in the video. The headset mic is quiet, so over 100% boosts it.");
+                    if (!patched) {
+                        microphone->toggle->set_interactable(false);
+                        RowText(rows, "Beat Saber isn't patched with microphone access. Patch it again in MBF with microphone access turned on.");
+                    } else if (access == Microphone::Access::NotAllowed && config.microphone) {
+                        RowText(rows, "Allow microphone access when the headset asks, or in the Quest's app permissions.");
+                    }
                     break;
+                }
                 case RecordingTab::Preview:
                     Choice(rows->get_transform(), "World preview",
                            "A screen in the world showing the video output. 'Menus and songs' keeps it while you play.",
