@@ -1,15 +1,16 @@
 @echo off
-rem Builds BeatCam: build\libbeatcam.so, and the unstripped copy in build\debug.
+rem Builds BeatCam and packages it as BeatCam.qmod in this folder, through the "qmod" script in
+rem qpm.json. The library is also left in build\, and an unstripped copy in build\debug.
 rem   build.cmd          build what changed
 rem   build.cmd -clean   delete the build folder first
 setlocal
-set "PS=powershell"
-where pwsh >nul 2>nul && set "PS=pwsh"
-"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\build.ps1" %*
+cd /d "%~dp0"
+if /i "%~1"=="-clean" if exist build rmdir /s /q build
+qpm s qmod
 set "CODE=%ERRORLEVEL%"
 echo.
 if "%CODE%"=="0" (
-    echo Build finished: %~dp0build\libbeatcam.so
+    echo Build finished: %~dp0BeatCam.qmod
 ) else (
     echo Build failed with exit code %CODE%.
 )
