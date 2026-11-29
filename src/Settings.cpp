@@ -45,6 +45,8 @@
 #include "bsml/shared/BSML/Components/Keyboard/ModalKeyboard.hpp"
 #include "bsml/shared/BSML/Components/ScrollView.hpp"
 #include "bsml/shared/BSML/Components/Settings/IncrementSetting.hpp"
+#include "bsml/shared/BSML/Components/Settings/SliderSetting.hpp"
+#include "UnityEngine/Time.hpp"
 #include "bsml/shared/BSML/Components/Settings/ToggleSetting.hpp"
 #include "UnityEngine/UI/Toggle.hpp"
 #include "bsml/shared/BSML/Components/TabSelector.hpp"
@@ -341,7 +343,10 @@ namespace BeatCam::Settings {
         SafePtrUnity<HMUI::CurvedTextMeshPro> layerText;  // the camera list's layer value
         bool displayRevealed = false;                      // Move Display shows the Display sub tab from then on
         // Display's X, Y, Width and Height, refreshed in place when the selection changes.
-        std::array<SafePtrUnity<BSML::IncrementSetting>, 4> displayControls;
+        std::array<SafePtrUnity<BSML::SliderSetting>, 4> displayControls;
+        // Seconds until the menu output catches up with camera edits, or below 0 for none. A slider
+        // drag sends an edit per step, and rebuilding the output for each would stutter.
+        float outputSync = -1;
         SafePtrUnity<BSML::ModalView> modal;
         CameraSetup setup;
         Config config;
@@ -408,21 +413,20 @@ namespace BeatCam::Settings {
             if (flow) flow->SetTitle(camera ? "BeatCam - " + camera->name : "BeatCam", HMUI::ViewController::AnimationType::None);
         }
 
-        // The Display controls show the selected camera's area, as it is drawn, with limits that keep
-        // it on the canvas. False when they aren't built.
+        // The Display sliders show the selected camera's area as it is drawn, so one dragged past an
+        // edge snaps back to it. False when they aren't built.
         bool RefreshDisplay() {
             auto camera = CurrentCamera();
             if (!camera || !std::ranges::all_of(displayControls, [](auto const& c) { return bool(c); })) return false;
             auto const a = CanvasLayout::Fit(camera->viewRect);
             float const values[]{a.x, a.y, a.width, a.height};
-            float const mins[]{0, 0, CanvasLayout::kMinSize, CanvasLayout::kMinSize};
-            float const maxes[]{1 - a.width, 1 - a.height, 1 - a.x, 1 - a.y};
-            for (int i = 0; i < 4; ++i) {
-                displayControls[i]->minValue = mins[i];
-                displayControls[i]->maxValue = maxes[i];
-                displayControls[i]->set_Value(values[i]);
-            }
+            for (int i = 0; i < 4; ++i) displayControls[i]->set_Value(values[i]);
             return true;
+        }
+
+        void SyncOutputNow() {
+            outputSync = -1;
+            SyncMenuOutput(config, setup);
         }
 
         void OpenPage(Page target, int sub) {
@@ -457,7 +461,7 @@ namespace BeatCam::Settings {
             if (it != setup.cameras.end()) *it = *camera;
             UpdateCameraPreview(*camera);
             // Recordings and streams show the output even with the preview hidden.
-            if (!moved || !MoveMenuOutputCamera(*camera)) SyncMenuOutput(config, setup);
+            if (!moved || !MoveMenuOutputCamera(*camera)) outputSync = .25f;
             Report("");
             return true;
         }
@@ -848,22 +852,22 @@ namespace BeatCam::Settings {
                     struct Control {
                         char const* label;
                         char const* hint;
-                        bool size;
                     };
                     constexpr Control controls[]{
-                        {"X", "Left edge of this camera's picture on the canvas. 0 is the left side.", false},
-                        {"Y", "Bottom edge of this camera's picture on the canvas. 0 is the bottom.", false},
-                        {"Width", "Width of this camera's picture. 1 is the full canvas.", true},
-                        {"Height", "Height of this camera's picture. 1 is the full canvas.", true}};
+                        {"X", "Left edge of this camera's picture on the canvas. 0 is the left side."},
+                        {"Y", "Bottom edge of this camera's picture on the canvas. 0 is the bottom."},
+                        {"Width", "Width of this camera's picture. 1 is the full canvas."},
+                        {"Height", "Height of this camera's picture. 1 is the full canvas."}};
                     for (int i = 0; i < 4; ++i) {
-                        auto setting = BSML::Lite::CreateIncrementSetting(rows, controls[i].label, 2, .05f, 0, 0, 1, [this, i](float v) {
+                        // 0 to 1 on every slider, so its 100 steps land on hundredths; Resize keeps the minimum size.
+                        auto setting = BSML::Lite::CreateSliderSetting(rows, controls[i].label, .01f, 0, 0, 1, .5f, true, {0, 0}, [this, i](float v) {
                             bool const size = i >= 2;
                             ChangeCamera([i, v, size](CameraConfig& c) {
                                 auto const a = CanvasLayout::Fit(c.viewRect);
                                 c.viewRect = size ? CanvasLayout::Resize(a, i == 2 ? v : a.width, i == 3 ? v : a.height)
                                                   : CanvasLayout::Move(a, i == 0 ? v : a.x, i == 1 ? v : a.y);
                             }, !size);
-                            RefreshDisplay();  // the edge limits follow
+                            RefreshDisplay();  // a value past an edge snaps back
                         });
                         Hint(setting, controls[i].hint);
                         displayControls[i] = setting;
@@ -1195,6 +1199,7 @@ namespace BeatCam {
     void SettingsView::LateUpdate() {
         if (!menu || !menu->active) return;
         try {
+            if (menu->outputSync >= 0 && (menu->outputSync -= Time::get_unscaledDeltaTime()) < 0) menu->SyncOutputNow();
             // The preview first: it resets the move handle that the center's button shows.
             bool const rebuilt = menu->rebuildPreview || menu->rebuildList || menu->rebuild;
             if (menu->rebuildPreview) menu->BuildPreview();
@@ -1234,7 +1239,10 @@ namespace BeatCam {
     }
 
     void SettingsFlow::DidDeactivate(bool, bool) {
-        if (view && view->menu) view->menu->active = false;
+        if (view && view->menu) {
+            if (view->menu->outputSync >= 0) view->menu->SyncOutputNow();  // an edit right before leaving
+            view->menu->active = false;
+        }
         CloseCameraPreview();
     }
 
