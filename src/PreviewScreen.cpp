@@ -73,6 +73,19 @@ namespace BeatCam {
             }
         }
 
+        void AddGuides(Transform* frame, std::span<float const> guides) {
+            for (float const x : guides) {
+                auto rect = NewRect("BeatCam Preview Guide", frame);
+                rect->set_anchorMin(Vector2(x, 0));
+                rect->set_anchorMax(Vector2(x, 1));
+                rect->set_offsetMin(Vector2(-.2f, 0));
+                rect->set_offsetMax(Vector2(.2f, 0));
+                auto image = rect->get_gameObject()->AddComponent<UI::Image*>();
+                image->set_color(Color(1, .8f, 0, .9f));
+                image->set_raycastTarget(false);
+            }
+        }
+
         // A camera's outline and name over its part of the frame.
         void AddCameraOutline(Transform* frame, Rect area, std::string const& name, bool highlight) {
             Color const color = highlight ? Color(0, .75f, 1, 1) : Color(1, 1, 1, .6f);
@@ -148,7 +161,7 @@ namespace BeatCam {
         transform->set_localPosition(position);
     }
 
-    void PreviewScreen::SetTexture(Texture* texture) {
+    void PreviewScreen::SetTexture(Texture* texture, std::span<float const> guides) {
         ClearImages();
         if (!texture) return;
         auto frame = NewRect("BeatCam Preview Frame", screen->get_transform());
@@ -159,6 +172,7 @@ namespace BeatCam {
         AddImage(frame, nullptr, Color(0, 0, 0, 1), whole, whole);
         AddImage(frame, texture, Color(1, 1, 1, 1), whole, whole);
         AddFrame(frame);
+        AddGuides(frame, guides);
     }
 
     void PreviewScreen::ClearImages() {
@@ -170,7 +184,7 @@ namespace BeatCam {
         }
     }
 
-    void PreviewScreen::SetLayers(std::span<PreviewLayer const> layers, int width, int height) {
+    void PreviewScreen::SetLayers(std::span<PreviewLayer const> layers, int width, int height, std::span<float const> guides) {
         ClearImages();
         // The output's shape inside the screen, which on a menu panel has another shape.
         auto parent = NewRect("BeatCam Preview Frame", screen->get_transform());
@@ -195,5 +209,6 @@ namespace BeatCam {
         }
         // Over every picture, so a covered camera still shows where it sits.
         for (auto const& [area, layer] : outlined) AddCameraOutline(parent, area, layer->name, layer->highlight);
+        AddGuides(parent, guides);
     }
 }

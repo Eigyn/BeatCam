@@ -30,6 +30,8 @@ namespace BeatCam {
     std::optional<std::string> AddCamera(std::string name, CameraStyle style, int layer);
     bool RenameCamera(std::string const& name, std::string const& replacement);
     bool DeleteCamera(std::string const& name);
+    // Back to a fresh install: only the default camera and scenes. Movement scripts stay.
+    bool ResetCameraSetup();
     std::optional<CameraConfig> UpdateCamera(std::string const& name, std::function<void(CameraConfig&)> const& change);
 
     // An empty name in this group is never a scene identifier.

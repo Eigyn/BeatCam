@@ -306,6 +306,19 @@ namespace BeatCam {
                     int(std::lround(std::clamp(r.y, -2.0f, 2.0f) * outHeight)), w, h};
         }
 
+        // A portrait recorder shows the canvas's middle 9:16 at full height (see XrCapture). Its edges
+        // as fractions of area, a part of the width x height canvas, where they fall inside it.
+        std::vector<float> PortraitGuides(Config const& config, FrameLayer const& area, int width, int height) {
+            std::vector<float> guides;
+            if (!config.portraitCapture) return guides;
+            float const half = std::min(1.0f, height * 9.0f / 16 / width) / 2;
+            for (float const edge : {.5f - half, .5f + half}) {
+                float const x = (edge * width - area.x) / area.width;
+                if (x > 0 && x < 1) guides.push_back(x);
+            }
+            return guides;
+        }
+
         std::pair<RenderTexture*, FrameLayer> CreateTexture(FrameLayer rect, bool encoder, bool menu = false) {
             RenderTexture* rt;
             if (menu) {
@@ -351,7 +364,8 @@ namespace BeatCam {
                                  Quaternion::Euler(0, inSong ? 25 : 30, 0), width, width / aspect);
             std::vector<PreviewLayer> layers;
             for (auto const& v : s.views) layers.push_back({v.texture.ptr(), v.layer});
-            screen->SetLayers(layers, s.config.width, s.config.height);
+            int const w = s.config.width, h = s.config.height;
+            screen->SetLayers(layers, w, h, PortraitGuides(s.config, {0, 0, 0, w, h}, w, h));
             return screen;
         }
 
@@ -540,7 +554,7 @@ namespace BeatCam {
                 bool const selected = state.selected && state.selected->config.name == camera.name;
                 layers.push_back({view.texture.ptr(), view.layer, camera.name, selected});
             }
-            state.selectedScreen->SetLayers(layers, width, height);
+            state.selectedScreen->SetLayers(layers, width, height, PortraitGuides(config, {0, 0, 0, width, height}, width, height));
         }
 
         void ClearSelected(MenuPreviewState& state) {
@@ -560,7 +574,7 @@ namespace BeatCam {
             std::vector<FrameLayer> layers;
             for (auto const& view : output.views) layers.push_back(view.layer);
             FeedManualRecording(layers, output.config.width, output.config.height);
-            XrCapture::Show(std::move(layers), output.config.width, output.config.height);
+            XrCapture::Show(std::move(layers), output.config.width, output.config.height, output.config.portraitCapture);
         }
 
         void ClearMenuOutput(SpectatorState& state) {
@@ -588,6 +602,14 @@ namespace BeatCam {
 
         FrameLayer SelectedRect(Config const& output, CameraConfig const& camera) {
             return TextureRect(camera, 640, std::max(16, 640 * output.height / output.width));
+        }
+
+        // The selected camera alone, with the portrait guides that cross its part of the canvas.
+        void ShowSelected(MenuPreviewState& state) {
+            auto const config = LoadConfig();
+            auto const& view = *state.selected;
+            state.selectedScreen->SetTexture(view.texture.ptr(),
+                                             PortraitGuides(config, view.layer, 640, std::max(16, 640 * config.height / config.width)));
         }
     }
 
@@ -720,7 +742,7 @@ namespace BeatCam {
                  std::sqrt((at.x - head.x) * (at.x - head.x) + (at.z - head.z) * (at.z - head.z)), kPreviewForward);
             state->showingOutput = showAll;
             if (showAll) ShowOutputOnPreview(*state, LoadCameraSetup());
-            else state->selectedScreen->SetTexture(state->selected->texture.ptr());
+            else ShowSelected(*state);
             state->selectedScreen->FaceViewer(state->main->get_transform()->get_position());
         });
     }
@@ -744,7 +766,7 @@ namespace BeatCam {
             ConfigureCamera(view.camera.ptr(), camera, state.main.ptr(), view.texture.ptr());
             if (resized) {
                 RenderNow(state.output, view);
-                if (!state.showingOutput) state.selectedScreen->SetTexture(view.texture.ptr());
+                if (!state.showingOutput) ShowSelected(state);
             }
             if (state.gizmo) state.gizmo->SetPose(ConfiguredPose(camera));
         });
@@ -1035,7 +1057,7 @@ namespace BeatCam {
             s.renderCpuMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             s.renders++;
             FeedManualRecording(layers, s.config.width, s.config.height);  // pauses included
-            if (kReplaceCapture) XrCapture::Show(layers, s.config.width, s.config.height);
+            if (kReplaceCapture) XrCapture::Show(layers, s.config.width, s.config.height, s.config.portraitCapture);
             if (s.recording && !paused) RenderBridge::QueueFrame(s.recording, std::move(layers), s.recording->VideoFramePtsNs());
         });
     }

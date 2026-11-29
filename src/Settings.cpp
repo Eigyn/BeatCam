@@ -82,7 +82,7 @@ using namespace UnityEngine;
 
 namespace BeatCam::Settings {
     namespace {
-        enum class Page { Cameras, Scenes, Recording, Scripts };
+        enum class Page { Cameras, Scenes, Canvas, Recording, Scripts };
         enum class CameraTab { General, Placement, Visibility, Smoothing, Movement };
         enum class SceneTab { Scenes, Custom };
         enum class RecordingTab { Video, Audio, Preview };
@@ -91,6 +91,7 @@ namespace BeatCam::Settings {
             <tab-selector tab-tag='beatcam-page'/>
             <tab tags='beatcam-page' tab-name='Cameras'/>
             <tab tags='beatcam-page' tab-name='Scenes'/>
+            <tab tags='beatcam-page' tab-name='Canvas'/>
             <tab tags='beatcam-page' tab-name='Recording'/>
             <tab tags='beatcam-page' tab-name='Movement Scripts'/>
         )BSML";
@@ -100,6 +101,7 @@ namespace BeatCam::Settings {
                 case Page::Cameras: return {"General", "Placement", "Visibility", "Smoothing", "Movement"};
                 case Page::Scenes: return {"Scenes", "Custom scenes"};
                 case Page::Recording: return {"Video", "Audio", "Preview"};
+                case Page::Canvas:
                 case Page::Scripts: break;
             }
             return {};
@@ -341,7 +343,7 @@ namespace BeatCam::Settings {
         std::map<std::string, std::optional<MovementScript>> scripts;
         Vector2 tabSize = Vector2(100, 8);
         Page page = Page::Cameras;
-        std::array<int, 4> subTab{};
+        std::array<int, 5> subTab{};
         std::string selected;
         bool active = false;
         bool rebuild = true;         // center page
@@ -425,7 +427,7 @@ namespace BeatCam::Settings {
                 return;
             }
             bool const resized = config.width != edited.width || config.height != edited.height || config.fps != edited.fps;
-            bool const sync = resized || config.preview != edited.preview;
+            bool const sync = resized || config.preview != edited.preview || config.portraitCapture != edited.portraitCapture;
             // A running video keeps its size and frame rate, so it ends here and a new one can start.
             bool const saved = resized && ManualRecordingActive();
             if (saved) StopManualRecording();
@@ -929,6 +931,46 @@ namespace BeatCam::Settings {
                 SceneToggle(rows, key, "Use this camera while this custom scene is active.", true, key, Contains(cameras, camera->name));
         }
 
+        // The screen every camera is laid out on, like Camera2's monitor.
+        void CanvasPage(GameObject* rows) {
+            constexpr std::array<std::pair<int, int>, 3> sizes{{{1280, 720}, {1920, 1080}, {2560, 1440}}};
+            std::vector<std::string> names{"720p", "1080p", "1440p"};
+            auto const current = size_t(std::ranges::find(sizes, std::pair{config.width, config.height}) - sizes.begin());
+            // ASCII only: Choice matches the label the dropdown returns, and "×" did not match.
+            if (current == sizes.size()) names.push_back(std::to_string(config.width) + " x " + std::to_string(config.height));
+            Choice(rows->get_transform(), "Resolution",
+                   "The 16:9 screen BeatCam's cameras are laid out on. BeatCam's videos and the headset's recorder and streams "
+                   "show it. Higher is sharper but costs more performance.",
+                   std::move(names), current, [this, sizes](size_t i) {
+                if (i >= sizes.size()) return;
+                ChangeOutput([size = sizes[i]](Config& c) { c.width = size.first; c.height = size.second; }, true);
+                rebuildPreview = true;
+            });
+            Hint(BSML::Lite::CreateToggle(rows, "Portrait", config.portraitCapture, [this](bool value) {
+                ChangeOutput([=](Config& c) { c.portraitCapture = value; }, true);
+                rebuildPreview = true;
+            }), "Turn on when the Quest recorder or a streaming app is set to portrait. It shows the part of the canvas "
+                "between the preview's yellow lines; BeatCam's own videos stay 16:9.");
+            if (config.portraitCapture)
+                RowText(rows, "Portrait shows about a third of the canvas, stretched to fill the frame, so 1440p looks sharpest.");
+            auto reset = BSML::Lite::CreateUIButton(rows, "Reset all settings to default", [this] { ResetAll(); });
+            Hint(reset, "Every BeatCam setting back to a fresh install: one Main camera, the default scenes and recording "
+                        "settings. Movement scripts stay.");
+        }
+
+        void ResetAll() {
+            OpenDialog("Reset all settings? Your cameras and custom scenes are removed.", "", false, "Reset", [this](auto const&) {
+                StopMoving();
+                if (ManualRecordingActive()) StopManualRecording();
+                bool const ok = ResetConfig() & ResetCameraSetup();  // both, even if one fails
+                selected.clear();  // Reload selects the default camera
+                showAllCameras = false;
+                RefreshAll(true);
+                Report(ok ? "All settings were reset to default." : "Some settings could not be reset. See BeatCam.log.");
+                return true;
+            });
+        }
+
         void RecordingPage(GameObject* rows) {
             // On every Recording sub tab. "PlayButton" is the game's blue action button.
             bool const recording = ManualRecordingActive();
@@ -950,21 +992,6 @@ namespace BeatCam::Settings {
                     Hint(BSML::Lite::CreateToggle(rows, "Record songs", config.enabled, [this](bool value) {
                         ChangeOutput([=](Config& c) { c.enabled = value; });
                     }), "Record a video of every song you play, saved to " + config.outputDir + ".");
-                    constexpr std::array<std::pair<int, int>, 4> sizes{{{848, 480}, {1280, 720}, {1920, 1080}, {2560, 1440}}};
-                    std::vector<std::string> resolutions;
-                    size_t current = sizes.size();
-                    for (size_t i = 0; i < sizes.size(); ++i) {
-                        auto const [w, h] = sizes[i];
-                        if (w == config.width && h == config.height) current = i;
-                        // ASCII only: Choice matches the label the dropdown returns, and "×" did not match.
-                        resolutions.push_back(std::to_string(w) + " x " + std::to_string(h));
-                    }
-                    if (current == sizes.size())
-                        resolutions.push_back(std::to_string(config.width) + " x " + std::to_string(config.height));
-                    Choice(rows->get_transform(), "Resolution", "Video size in pixels. Higher is sharper but costs more performance.",
-                           std::move(resolutions), current, [this, sizes](size_t i) {
-                        if (i < sizes.size()) ChangeOutput([size = sizes[i]](Config& c) { c.width = size.first; c.height = size.second; }, true);
-                    });
                     constexpr std::array rates{30, 60};
                     std::vector<std::string> frameRates;
                     for (int rate : rates) frameRates.push_back(std::to_string(rate) + " FPS");
@@ -1082,6 +1109,7 @@ namespace BeatCam::Settings {
             switch (page) {
                 case Page::Cameras: CameraPage(rows); break;
                 case Page::Scenes: ScenesPage(rows); break;
+                case Page::Canvas: CanvasPage(rows); break;
                 case Page::Recording: RecordingPage(rows); break;
                 case Page::Scripts: ScriptsPage(rows); break;
             }

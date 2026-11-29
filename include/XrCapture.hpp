@@ -10,8 +10,8 @@
 // (XR_FB_composition_layer_secure_content).
 namespace BeatCam::XrCapture {
     // Main thread. Queues the cameras' latest render (layers back to front, in a width x height
-    // frame) for the next headset frames.
-    void Show(std::vector<FrameLayer> layers, int width, int height);
+    // frame) for the next headset frames. portrait: the recorder or stream is set to portrait.
+    void Show(std::vector<FrameLayer> layers, int width, int height, bool portrait);
     // Main thread, before the cameras' textures are released, when other cameras take over soon
     // (a scene change): capture keeps BeatCam's last frame until the next Show, for a few seconds at most.
     void Hold();

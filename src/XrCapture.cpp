@@ -140,6 +140,7 @@ namespace BeatCam::XrCapture {
         // its picture facing straight ahead, cut off-center: as tangents (sideways or up distance
         // over distance ahead), 0.839 to each side and centered 0.105 below. So BeatCam's frame
         // faces straight ahead too, moved down; tilting it would make its top look narrower.
+        // Set to portrait (1080x1920), the recorder's frame is this one turned on its side around the same center.
         // shortcut: Quest 3 numbers only; other headsets or recorder sizes need their own measurement.
         constexpr float kRecorderHalfWidth = 0.839f;
         constexpr float kRecorderHalfHeight = kRecorderHalfWidth * 9 / 16;  // the recorder's frame is 16:9
@@ -159,6 +160,7 @@ namespace BeatCam::XrCapture {
             std::chrono::steady_clock::time_point heldSince{};
             std::vector<FrameLayer> layers;
             int width = 0, height = 0;
+            bool portrait = false;
         } pending;  // guarded by mutex
 
         // The game's frame-submit thread only (Unity's render thread, like the queued calls). After a
@@ -169,6 +171,7 @@ namespace BeatCam::XrCapture {
             XrSwapchain swapchain = nullptr;
             std::vector<uint32_t> images;
             int width = 0, height = 0;
+            bool portrait = false;
             bool hasImage = false, failed = false, logged = false;
             std::vector<FrameLayer> layers;
             std::vector<XrLayerHeader const*> submit;
@@ -267,6 +270,7 @@ namespace BeatCam::XrCapture {
                 std::lock_guard lock(mutex);
                 width = pending.width;
                 height = pending.height;
+                out.portrait = pending.portrait;
             }
             if (!Prepare(session, width, height) || !Draw()) {
                 out.failed = true;
@@ -276,9 +280,11 @@ namespace BeatCam::XrCapture {
         }
         if (!out.hasImage) return EndFrame(session, info);
 
-        // Cover the recorder's whole frame: an output wider than 16:9 loses its sides, a narrower one
+        // Cover the recorder's whole frame: an output wider than it loses its sides, a narrower one
         // its top and bottom, but the game's excluded view never shows around it.
-        float const scale = std::max(kRecorderHalfWidth, kRecorderHalfHeight * out.width / out.height) * 2 * kDistance * kMargin;
+        float const halfWidth = out.portrait ? kRecorderHalfHeight : kRecorderHalfWidth;
+        float const halfHeight = out.portrait ? kRecorderHalfWidth : kRecorderHalfHeight;
+        float const scale = std::max(halfWidth, halfHeight * out.width / out.height) * 2 * kDistance * kMargin;
         XrLayerQuad quad{kTypeLayerQuad, nullptr, 0, out.view, 0, {out.swapchain, {0, 0, out.width, out.height}, 0},
                          {{0, 0, 0, 1}, {0, kDistance * kRecorderCenterY, -kDistance}}, scale, scale * out.height / out.width};
         // Back to front: BeatCam's frame first, then the game's layers, each hidden from capture.
@@ -419,7 +425,7 @@ namespace BeatCam::XrCapture {
         }
     }
 
-    void Show(std::vector<FrameLayer> layers, int width, int height) {
+    void Show(std::vector<FrameLayer> layers, int width, int height, bool portrait) {
         if (!installRequested.exchange(true)) RenderBridge::QueueCall([] { installFailed = !TryInstall(); });
         // The runtime blocks it on the first frame it sees with our layers, a frame or two after this.
         static auto lastAudioCheck = std::chrono::steady_clock::time_point{};
@@ -427,7 +433,7 @@ namespace BeatCam::XrCapture {
             lastAudioCheck = now;
             AllowAudioCapture();
         }
-        RenderBridge::QueueCall([layers = std::move(layers), width, height] {
+        RenderBridge::QueueCall([layers = std::move(layers), width, height, portrait] {
             if (!installed) return;
             std::lock_guard lock(mutex);
             pending.active = pending.fresh = true;
@@ -435,6 +441,7 @@ namespace BeatCam::XrCapture {
             pending.layers = layers;
             pending.width = width;
             pending.height = height;
+            pending.portrait = portrait;
         });
     }
 

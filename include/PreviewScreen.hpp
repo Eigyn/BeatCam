@@ -31,8 +31,9 @@ namespace BeatCam {
         void FaceViewer(UnityEngine::Vector3 viewer);
         // Moves a screen placed on a canvas off the canvas, toward the viewer.
         void PullForward(float meters);
-        void SetTexture(UnityEngine::Texture* texture);
-        void SetLayers(std::span<PreviewLayer const> layers, int width, int height);
+        // guides: x positions of vertical guide lines, as fractions of the frame's width.
+        void SetTexture(UnityEngine::Texture* texture, std::span<float const> guides = {});
+        void SetLayers(std::span<PreviewLayer const> layers, int width, int height, std::span<float const> guides = {});
 
        private:
         void ClearImages();

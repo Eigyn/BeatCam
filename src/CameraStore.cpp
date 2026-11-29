@@ -216,6 +216,24 @@ namespace BeatCam {
 
     bool DeleteCamera(std::string const& name) { return ChangeCameraFile(name, ""); }
 
+    bool ResetCameraSetup() {
+        std::error_code ec;
+        fs::create_directories(CamerasDir(), ec);
+        std::vector<fs::path> cameras;
+        for (fs::directory_iterator it(CamerasDir(), ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".json") cameras.push_back(it->path());
+        if (ec) {
+            ERROR("Could not list {}: {}", CamerasDir().string(), ec.message());
+            return false;
+        }
+        bool ok = true;
+        for (auto const& path : cameras) ok = Remove(path) && ok;
+        ok = JsonFile::Write(CameraPath("Main"), DefaultCameraJson()) && ok;
+        ok = JsonFile::Write(ScenesPath(), DefaultScenesJson()) && ok;
+        selectedCustomScene.clear();
+        return ok;
+    }
+
     std::optional<CameraConfig> UpdateCamera(std::string const& name, std::function<void(CameraConfig&)> const& change) {
         if (!SafeComponent(name)) return std::nullopt;
         auto const path = CameraPath(name);

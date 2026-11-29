@@ -46,12 +46,23 @@ namespace BeatCam {
         set("gameVolume", c.gameVolume);
         set("microphoneVolume", c.microphoneVolume);
         set("preview", int(c.preview));
+        set("portraitCapture", c.portraitCapture);
         set("width", c.width);
         set("height", c.height);
         set("fps", c.fps);
         set("bitrate", c.bitrate);
         JsonFile::Set(doc, "outputDir", rapidjson::Value(c.outputDir.c_str(), a), a);
         return JsonFile::Write(ConfigPath(), doc);
+    }
+
+    bool ResetConfig() {
+        std::error_code ec;
+        fs::remove(ConfigPath(), ec);
+        if (ec) {
+            ERROR("Could not remove {}: {}", ConfigPath(), ec.message());
+            return false;
+        }
+        return SaveConfig(Config{});
     }
 
     Config LoadConfig() {
@@ -92,6 +103,7 @@ namespace BeatCam {
         int preview = 0;
         ReadNumber(doc, "preview", preview, 0, int(PreviewVisibility::MenusAndSongs));
         c.preview = PreviewVisibility(preview);
+        ReadBool(doc, "portraitCapture", c.portraitCapture);
         ReadNumber(doc, "width", c.width, 320, 2560);
         ReadNumber(doc, "height", c.height, 240, 1440);
         ReadNumber(doc, "fps", c.fps, 1, 72);

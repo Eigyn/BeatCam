@@ -19,6 +19,8 @@ namespace BeatCam {
         int gameVolume = 100;        // 0..100
         int microphoneVolume = 200;  // 0..400
         PreviewVisibility preview = PreviewVisibility::Hidden;
+        // The headset's recorder or stream is set to portrait: the middle of BeatCam's frame fills it.
+        bool portraitCapture = false;
         int width = 1280;
         int height = 720;
         int fps = 30;
@@ -29,4 +31,6 @@ namespace BeatCam {
     std::string const& DataDir();
     Config LoadConfig();
     bool SaveConfig(Config const& config);
+    // Rewrites BeatCam.json with only the defaults.
+    bool ResetConfig();
 }
