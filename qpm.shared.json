@@ -32,7 +32,8 @@
         "qmod": [
           "pwsh ./scripts/build.ps1",
           "qpm qmod manifest",
-          "qpm qmod zip"
+          "qpm qmod zip",
+          "pwsh ./scripts/loosen-deps.ps1"
         ]
       },
       "ndk": "^27.2.12479018",

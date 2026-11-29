@@ -19,7 +19,7 @@
       "clean": ["pwsh ./scripts/build.ps1 -clean"],
       "copy": ["pwsh ./scripts/build.ps1", "pwsh ./scripts/copy.ps1"],
       "log": ["pwsh ./scripts/log.ps1"],
-      "qmod": ["pwsh ./scripts/build.ps1", "qpm qmod manifest", "qpm qmod zip"]
+      "qmod": ["pwsh ./scripts/build.ps1", "qpm qmod manifest", "qpm qmod zip", "pwsh ./scripts/loosen-deps.ps1"]
     },
     "ndk": "^27.2.12479018",
     "qmodIncludeDirs": ["./build", "./extern/libs"],
