@@ -1057,6 +1057,8 @@ namespace BeatCam::Settings {
             if (config.portrait)
                 RowText(rows, "Portrait shows about a third of the canvas, so 1440p looks sharpest.");
             auto reset = BSML::Lite::CreateUIButton(rows, "Reset all settings to default", [this] { ResetAll(); });
+            // BSML buttons are 30 wide, which cuts this label off.
+            reset->GetComponent<UI::LayoutElement*>()->set_preferredWidth(56);
             Hint(reset, "Every BeatCam setting back to a fresh install: one Main camera, the default scenes and recording "
                         "settings. Movement scripts stay.");
         }
