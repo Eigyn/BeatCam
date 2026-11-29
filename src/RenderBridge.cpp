@@ -5,6 +5,7 @@
 #include <GLES3/gl31.h>
 
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -17,10 +18,11 @@
 namespace BeatCam::RenderBridge {
     namespace {
         struct Command {
-            enum class Kind { Frame, End } kind;
+            enum class Kind { Frame, End, Call } kind;
             std::shared_ptr<Recording> recording;
             std::vector<FrameLayer> layers;
             int64_t ptsNs = 0;
+            std::function<void()> call;
         };
 
         std::mutex queueMutex;
@@ -35,7 +37,7 @@ namespace BeatCam::RenderBridge {
             EGLContext context = EGL_NO_CONTEXT;
             EGLContext unityContext = EGL_NO_CONTEXT;  // the one ours shares objects with
             GLuint program = 0;
-            std::unordered_map<GLuint, bool> srgbTextures;  // texture -> needs sRGB encoding
+            GLuint targetFbo = 0;  // ours, for DrawLayers
             PFNEGLPRESENTATIONTIMEANDROIDPROC presentationTime = nullptr;
             std::unordered_map<Recording*, EGLSurface> surfaces;
         } gl;
@@ -52,13 +54,15 @@ void main() {
 precision highp float;
 in vec2 uv;
 uniform sampler2D tex;
-uniform bool encodeSrgb;
+uniform int convert;  // 0 none, 1 linear to sRGB-encoded, 2 sRGB-encoded to linear
 out vec4 color;
-// Sampling an sRGB texture returns linear values; video expects them sRGB-encoded.
+// Sampling an sRGB texture returns linear values; video expects them sRGB-encoded. An sRGB
+// target encodes on write, so it needs linear values.
 vec3 toSrgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
+vec3 toLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
 void main() {
     vec3 c = texture(tex, uv).rgb;
-    color = vec4(encodeSrgb ? toSrgb(c) : c, 1.0);
+    color = vec4(convert == 1 ? toSrgb(c) : convert == 2 ? toLinear(c) : c, 1.0);
 })";
 
         GLuint Compile(GLenum type, char const* src) {
@@ -120,6 +124,30 @@ void main() {
             return true;
         }
 
+        // Draws the layers into the bound framebuffer; our context must be current.
+        void Composite(std::vector<FrameLayer> const& layers, int width, int height, bool srgbTarget) {
+            glViewport(0, 0, width, height);
+            glDisable(GL_BLEND);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_CULL_FACE);
+            glDisable(GL_SCISSOR_TEST);
+            glClearColor(0, 0, 0, 1);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glUseProgram(gl.program);
+            glActiveTexture(GL_TEXTURE0);
+            glUniform1i(glGetUniformLocation(gl.program, "tex"), 0);
+            GLint const convertLocation = glGetUniformLocation(gl.program, "convert");
+            // Each camera has its own texture; place them like Camera2's screen layout. A
+            // viewport may reach past the frame, which crops that camera as Camera2 does.
+            for (auto const& layer : layers) {
+                glBindTexture(GL_TEXTURE_2D, layer.texture);
+                glUniform1i(convertLocation, srgbTarget ? (layer.linear ? 0 : 2) : (layer.linear ? 1 : 0));
+                glViewport(layer.x, layer.y, layer.width, layer.height);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+            }
+            glBindTexture(GL_TEXTURE_2D, 0);
+        }
+
         void DrawFrame(Command const& c) {
             Recording* r = c.recording.get();
             auto it = gl.surfaces.find(r);
@@ -150,33 +178,7 @@ void main() {
             glDeleteSync(fence);
 
             if (gl.program || BuildProgram()) {
-                glViewport(0, 0, r->Width(), r->Height());
-                glDisable(GL_BLEND);
-                glDisable(GL_DEPTH_TEST);
-                glDisable(GL_CULL_FACE);
-                glDisable(GL_SCISSOR_TEST);
-                glClearColor(0, 0, 0, 1);
-                glClear(GL_COLOR_BUFFER_BIT);
-                glUseProgram(gl.program);
-                glActiveTexture(GL_TEXTURE0);
-                glUniform1i(glGetUniformLocation(gl.program, "tex"), 0);
-                GLint const encodeLocation = glGetUniformLocation(gl.program, "encodeSrgb");
-                // Each camera has its own texture; place them like Camera2's screen layout. A
-                // viewport may reach past the frame, which crops that camera as Camera2 does.
-                for (auto const& layer : c.layers) {
-                    glBindTexture(GL_TEXTURE_2D, layer.texture);
-                    auto known = gl.srgbTextures.find(layer.texture);
-                    if (known == gl.srgbTextures.end()) {
-                        // Unity picks the texture format from the project's color space, so ask GL.
-                        GLint format = 0;
-                        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
-                        known = gl.srgbTextures.emplace(layer.texture, format == GL_SRGB8_ALPHA8 || format == GL_SRGB8).first;
-                    }
-                    glUniform1i(encodeLocation, known->second);
-                    glViewport(layer.x, layer.y, layer.width, layer.height);
-                    glDrawArrays(GL_TRIANGLES, 0, 3);
-                }
-                glBindTexture(GL_TEXTURE_2D, 0);
+                Composite(c.layers, r->Width(), r->Height(), false);
                 if (gl.presentationTime) gl.presentationTime(gl.display, surface, c.ptsNs);
                 if (!eglSwapBuffers(gl.display, surface)) {
                     ERROR("Could not submit the recording frame (0x{:x})", eglGetError());
@@ -211,11 +213,13 @@ void main() {
                 eglDestroyContext(gl.display, gl.context);
                 gl.context = EGL_NO_CONTEXT;
                 gl.program = 0;
-                gl.srgbTextures.clear();
+                gl.targetFbo = 0;
                 gl.initTried = false;
             }
             if (!gl.initTried) gl.ready = Init();
-            if (c.kind == Command::Kind::End) {
+            if (c.kind == Command::Kind::Call) {
+                c.call();
+            } else if (c.kind == Command::Kind::End) {
                 EndRecording(c);
             } else if (gl.ready) {
                 DrawFrame(c);
@@ -238,4 +242,39 @@ void main() {
     }
 
     void QueueEnd(std::shared_ptr<Recording> const& recording) { Issue({Command::Kind::End, recording}); }
+
+    void QueueCall(std::function<void()> call) { Issue({.kind = Command::Kind::Call, .call = std::move(call)}); }
+
+    bool DrawLayers(uint32_t target, int width, int height, std::vector<FrameLayer> const& layers) {
+        if (!gl.ready) return false;
+        EGLContext const prevContext = eglGetCurrentContext();
+        EGLSurface const prevDraw = eglGetCurrentSurface(EGL_DRAW), prevRead = eglGetCurrentSurface(EGL_READ);
+        // The cameras rendered in the caller's context; wait for them on the GPU.
+        GLsync before = prevContext != EGL_NO_CONTEXT ? glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) : nullptr;
+        if (!eglMakeCurrent(gl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, gl.context)) {
+            ERROR("Could not switch to the capture context (0x{:x})", eglGetError());
+            if (before) glDeleteSync(before);
+            return false;
+        }
+        if (before) {
+            glWaitSync(before, 0, GL_TIMEOUT_IGNORED);
+            glDeleteSync(before);
+        }
+        if (!gl.targetFbo) glGenFramebuffers(1, &gl.targetFbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, gl.targetFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+        GLint format = 0;
+        glBindTexture(GL_TEXTURE_2D, target);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
+        bool const ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && (gl.program || BuildProgram());
+        if (ok) Composite(layers, width, height, format == GL_SRGB8_ALPHA8);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        // The caller hands the target on in its own context, so that context waits for our draw.
+        GLsync after = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        glFlush();
+        eglMakeCurrent(gl.display, prevDraw, prevRead, prevContext);
+        if (prevContext != EGL_NO_CONTEXT) glWaitSync(after, 0, GL_TIMEOUT_IGNORED);
+        glDeleteSync(after);
+        return ok;
+    }
 }

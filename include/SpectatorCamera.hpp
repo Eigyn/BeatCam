@@ -18,6 +18,9 @@ namespace BeatCam {
 
     void SyncMenuOutput(Config const& config, CameraSetup const& setup);
     void RestoreMenuOutput();
+    // When a menu scene turns active: after a level the level's camera is briefly still the main
+    // one, so the menu cameras start once the menu's own camera takes over.
+    void RestoreMenuOutputWhenReady();
     void OpenCameraPreview(UnityEngine::Transform* parent, CameraConfig const& camera);
     void UpdateCameraPreview(CameraConfig const& camera);
     void CloseCameraPreview();

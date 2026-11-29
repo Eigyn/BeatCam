@@ -1,0 +1,437 @@
+#include "XrCapture.hpp"
+
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+#include <dlfcn.h>
+#include <unistd.h>
+
+#include <jni.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+
+#include "beatsaber-hook/shared/utils/hooking.hpp"
+#include "logging.hpp"
+#include "scotland2/shared/modloader.h"
+
+// The few OpenXR 1.0 types and values used here, declared from the OpenXR specification
+// (registry.khronos.org/OpenXR). The game's loader and runtime provide the functions.
+namespace {
+    using XrResult = int32_t;
+    using XrStructureType = int32_t;
+    using XrFlags64 = uint64_t;
+    using XrInstance = struct XrInstance_T*;
+    using XrSession = struct XrSession_T*;
+    using XrSpace = struct XrSpace_T*;
+    using XrSwapchain = struct XrSwapchain_T*;
+    using XrVoidFunction = void (*)();
+
+    constexpr XrStructureType kTypeExtensionProperties = 2, kTypeSwapchainCreateInfo = 9, kTypeLayerProjection = 35,
+                              kTypeLayerQuad = 36, kTypeReferenceSpaceCreateInfo = 37, kTypeImageAcquireInfo = 55,
+                              kTypeImageWaitInfo = 56, kTypeImageReleaseInfo = 57, kTypeImageOpenGLES = 1000024002,
+                              kTypeSecureContent = 1000072000;
+    constexpr XrFlags64 kBlendSourceAlpha = 0x2, kUnpremultipliedAlpha = 0x4;
+    constexpr XrFlags64 kUsageColorAttachment = 0x1, kUsageSampled = 0x20;
+    constexpr XrFlags64 kSecureContentExclude = 0x1;
+    constexpr int32_t kReferenceSpaceView = 1;
+    constexpr int64_t kInfiniteDuration = 0x7fffffffffffffffLL;
+
+    struct XrBase {
+        XrStructureType type;
+        void const* next;
+    };
+    struct XrQuaternionf {
+        float x, y, z, w;
+    };
+    struct XrVector3f {
+        float x, y, z;
+    };
+    struct XrPosef {
+        XrQuaternionf orientation;
+        XrVector3f position;
+    };
+    struct XrRect2Di {
+        int32_t x, y, width, height;
+    };
+    struct XrSwapchainSubImage {
+        XrSwapchain swapchain;
+        XrRect2Di imageRect;
+        uint32_t imageArrayIndex;
+    };
+    struct XrLayerHeader {
+        XrStructureType type;
+        void const* next;
+        XrFlags64 layerFlags;
+        XrSpace space;
+    };
+    struct XrLayerQuad {
+        XrStructureType type;
+        void const* next;
+        XrFlags64 layerFlags;
+        XrSpace space;
+        int32_t eyeVisibility;
+        XrSwapchainSubImage subImage;
+        XrPosef pose;
+        float width, height;
+    };
+    struct XrFrameEndInfo {
+        XrStructureType type;
+        void const* next;
+        int64_t displayTime;
+        int32_t environmentBlendMode;
+        uint32_t layerCount;
+        XrLayerHeader const* const* layers;
+    };
+    struct XrSecureContent {
+        XrStructureType type;
+        void const* next;
+        XrFlags64 flags;
+    };
+    struct XrSwapchainCreateInfo {
+        XrStructureType type;
+        void const* next;
+        XrFlags64 createFlags, usageFlags;
+        int64_t format;
+        uint32_t sampleCount, width, height, faceCount, arraySize, mipCount;
+    };
+    struct XrSwapchainImageGLES {
+        XrStructureType type;
+        void* next;
+        uint32_t image;
+    };
+    struct XrImageWaitInfo {
+        XrStructureType type;
+        void const* next;
+        int64_t timeout;
+    };
+    struct XrReferenceSpaceCreateInfo {
+        XrStructureType type;
+        void const* next;
+        int32_t referenceSpaceType;
+        XrPosef pose;
+    };
+    struct XrExtensionProperties {
+        XrStructureType type;
+        void* next;
+        char extensionName[128];
+        uint32_t extensionVersion;
+    };
+
+    struct {
+        XrResult (*getProcAddr)(XrInstance, char const*, XrVoidFunction*);
+        XrResult (*enumerateExtensions)(char const*, uint32_t, uint32_t*, XrExtensionProperties*);
+        XrResult (*createSwapchain)(XrSession, XrSwapchainCreateInfo const*, XrSwapchain*);
+        XrResult (*destroySwapchain)(XrSwapchain);
+        XrResult (*enumerateImages)(XrSwapchain, uint32_t, uint32_t*, XrSwapchainImageGLES*);
+        XrResult (*acquireImage)(XrSwapchain, XrBase const*, uint32_t*);
+        XrResult (*waitImage)(XrSwapchain, XrImageWaitInfo const*);
+        XrResult (*releaseImage)(XrSwapchain, XrBase const*);
+        XrResult (*createReferenceSpace)(XrSession, XrReferenceSpaceCreateInfo const*, XrSpace*);
+    } xr;
+}
+
+namespace BeatCam::XrCapture {
+    namespace {
+        // Measured in Quest 3 recordings (1920x1080). The recorder shows the left eye's view with
+        // its picture facing straight ahead, cut off-center: as tangents (sideways or up distance
+        // over distance ahead), 0.839 to each side and centered 0.105 below. So BeatCam's frame
+        // faces straight ahead too, moved down; tilting it would make its top look narrower.
+        // shortcut: Quest 3 numbers only; other headsets or recorder sizes need their own measurement.
+        constexpr float kRecorderHalfWidth = 0.839f;
+        constexpr float kRecorderCenterY = -0.105f;
+        constexpr float kMargin = 1.02f;  // a little bigger, so the eye's offset leaves no black edge
+        constexpr float kDistance = 5.0f;  // meters; far enough that the eye offset barely shifts it
+
+        std::atomic<bool> installRequested = false, installed = false;
+
+        // Long enough for a menu-to-song or song-to-menu load.
+        constexpr auto kHoldLimit = std::chrono::seconds(8);
+
+        std::mutex mutex;
+        struct {
+            bool active = false, fresh = false, held = false;
+            std::chrono::steady_clock::time_point heldSince{};
+            std::vector<FrameLayer> layers;
+            int width = 0, height = 0;
+        } pending;  // guarded by mutex
+
+        // The game's frame-submit thread only.
+        struct {
+            XrSpace view = nullptr;
+            XrSwapchain swapchain = nullptr;
+            std::vector<uint32_t> images;
+            int width = 0, height = 0;
+            bool hasImage = false, failed = false, logged = false;
+            std::vector<FrameLayer> layers;
+            std::vector<XrLayerHeader const*> submit;
+            std::vector<XrSecureContent> secure;
+            std::vector<std::pair<void const*, XrFlags64>> saved;
+        } out;
+
+        bool Prepare(XrSession session, int width, int height) {
+            if (!out.view) {
+                XrReferenceSpaceCreateInfo info{kTypeReferenceSpaceCreateInfo, nullptr, kReferenceSpaceView, {{0, 0, 0, 1}, {0, 0, 0}}};
+                if (auto r = xr.createReferenceSpace(session, &info, &out.view); r < 0) {
+                    ERROR("Capture: could not create the head space ({})", r);
+                    out.view = nullptr;
+                    return false;
+                }
+            }
+            if (out.swapchain && (out.width != width || out.height != height)) {
+                xr.destroySwapchain(out.swapchain);
+                out.swapchain = nullptr;
+                out.hasImage = false;
+            }
+            if (!out.swapchain) {
+                XrSwapchainCreateInfo info{kTypeSwapchainCreateInfo, nullptr, 0, kUsageColorAttachment | kUsageSampled,
+                                           GL_SRGB8_ALPHA8, 1, uint32_t(width), uint32_t(height), 1, 1, 1};
+                if (auto r = xr.createSwapchain(session, &info, &out.swapchain); r < 0) {
+                    ERROR("Capture: could not create a {}x{} swapchain ({})", width, height, r);
+                    out.swapchain = nullptr;
+                    return false;
+                }
+                uint32_t count = 0;
+                xr.enumerateImages(out.swapchain, 0, &count, nullptr);
+                std::vector<XrSwapchainImageGLES> images(count, {kTypeImageOpenGLES, nullptr, 0});
+                xr.enumerateImages(out.swapchain, count, &count, images.data());
+                out.images.clear();
+                for (auto const& image : images) out.images.push_back(image.image);
+                out.width = width;
+                out.height = height;
+                INFO("Capture: {}x{} swapchain with {} images", width, height, count);
+            }
+            return true;
+        }
+
+        bool Draw() {
+            uint32_t index = 0;
+            XrBase const acquire{kTypeImageAcquireInfo, nullptr};
+            if (auto r = xr.acquireImage(out.swapchain, &acquire, &index); r < 0) {
+                ERROR("Capture: could not acquire a swapchain image ({})", r);
+                return false;
+            }
+            XrImageWaitInfo const wait{kTypeImageWaitInfo, nullptr, kInfiniteDuration};
+            bool ok = xr.waitImage(out.swapchain, &wait) >= 0 && index < out.images.size() &&
+                      RenderBridge::DrawLayers(out.images[index], out.width, out.height, out.layers);
+            XrBase const release{kTypeImageReleaseInfo, nullptr};
+            xr.releaseImage(out.swapchain, &release);
+            if (!ok) ERROR("Capture: could not draw the frame into the swapchain");
+            return ok;
+        }
+
+        void LogFirstFrame(XrFrameEndInfo const* info) {
+            out.logged = true;
+            std::string layers;
+            for (uint32_t i = 0; i < info->layerCount; ++i)
+                layers += fmt::format(" [type {} flags 0x{:x}]", info->layers[i]->type, info->layers[i]->layerFlags);
+            INFO("Capture: first frame on thread {}, EGL context {}, blend mode {}, {} game layers:{}", gettid(),
+                 fmt::ptr(eglGetCurrentContext()), info->environmentBlendMode, info->layerCount, layers);
+        }
+    }
+
+    MAKE_HOOK_NO_CATCH(EndFrame, nullptr, XrResult, XrSession session, XrFrameEndInfo const* info) {
+        bool active, fresh;
+        {
+            std::lock_guard lock(mutex);
+            if (pending.held && std::chrono::steady_clock::now() - pending.heldSince > kHoldLimit) {
+                INFO("Capture: no BeatCam cameras took over; showing the game again");
+                pending.active = pending.held = false;
+            }
+            active = pending.active && !out.failed;
+            fresh = active && pending.fresh;
+            if (fresh) {
+                out.layers = pending.layers;
+                pending.fresh = false;
+            }
+        }
+        if (!active) return EndFrame(session, info);
+        if (!out.logged) LogFirstFrame(info);
+        if (fresh) {
+            int width, height;
+            {
+                std::lock_guard lock(mutex);
+                width = pending.width;
+                height = pending.height;
+            }
+            if (!Prepare(session, width, height) || !Draw()) {
+                out.failed = true;
+                return EndFrame(session, info);
+            }
+            out.hasImage = true;
+        }
+        if (!out.hasImage) return EndFrame(session, info);
+
+        float const width = 2 * kDistance * kRecorderHalfWidth * kMargin;
+        XrLayerQuad quad{kTypeLayerQuad, nullptr, 0, out.view, 0, {out.swapchain, {0, 0, out.width, out.height}, 0},
+                         {{0, 0, 0, 1}, {0, kDistance * kRecorderCenterY, -kDistance}}, width, width * out.height / out.width};
+        // Back to front: BeatCam's frame first, then the game's layers, each hidden from capture.
+        out.submit.assign(1, reinterpret_cast<XrLayerHeader const*>(&quad));
+        out.secure.resize(info->layerCount);
+        out.saved.resize(info->layerCount);
+        for (uint32_t i = 0; i < info->layerCount; ++i) {
+            auto layer = const_cast<XrLayerHeader*>(info->layers[i]);
+            out.saved[i] = {layer->next, layer->layerFlags};
+            out.secure[i] = {kTypeSecureContent, layer->next, kSecureContentExclude};
+            layer->next = &out.secure[i];
+            // The headset must not see BeatCam through the game's bottom layer. With premultiplied
+            // alpha, blending over nothing (black) looks the same as not blending.
+            if (i == 0 && layer->type == kTypeLayerProjection && (layer->layerFlags & kBlendSourceAlpha) &&
+                !(layer->layerFlags & kUnpremultipliedAlpha))
+                layer->layerFlags &= ~kBlendSourceAlpha;
+            out.submit.push_back(layer);
+        }
+        XrFrameEndInfo frame = *info;
+        frame.layerCount = uint32_t(out.submit.size());
+        frame.layers = out.submit.data();
+        XrResult const result = EndFrame(session, &frame);
+        // The game owns these layers; give them back as they were.
+        for (uint32_t i = 0; i < info->layerCount; ++i) {
+            auto layer = const_cast<XrLayerHeader*>(info->layers[i]);
+            layer->next = out.saved[i].first;
+            layer->layerFlags = out.saved[i].second;
+        }
+        if (result < 0) {
+            ERROR("Capture: the runtime refused the frame with BeatCam's layer ({}); capture shows the game again", result);
+            out.failed = true;
+        }
+        return result;
+    }
+
+    namespace {
+        void* OpenLoaded(char const* name) {
+            if (auto handle = dlopen(name, RTLD_NOW | RTLD_NOLOAD)) return handle;
+            auto const path = modloader::get_libil2cpp_path().parent_path() / name;
+            return dlopen(path.c_str(), RTLD_NOW | RTLD_NOLOAD);
+        }
+
+        // Render thread, so the hook is never written while the game is inside xrEndFrame.
+        void Install() {
+            void* ovr = OpenLoaded("libOVRPlugin.so");
+            void* loader = OpenLoaded("libopenxr_loader.so");
+            if (!ovr || !loader) {
+                ERROR("Capture: OVRPlugin or the OpenXR loader is not loaded ({})", dlerror());
+                return;
+            }
+            auto handles = reinterpret_cast<int (*)(uint64_t*, uint64_t*)>(dlsym(ovr, "ovrp_GetNativeOpenXRHandles"));
+            xr.getProcAddr = reinterpret_cast<decltype(xr.getProcAddr)>(dlsym(loader, "xrGetInstanceProcAddr"));
+            uint64_t instanceHandle = 0, sessionHandle = 0;
+            if (!handles || !xr.getProcAddr || handles(&instanceHandle, &sessionHandle) != 0 || !instanceHandle) {
+                ERROR("Capture: could not get the game's OpenXR instance");
+                return;
+            }
+            auto const instance = reinterpret_cast<XrInstance>(instanceHandle);
+            auto get = [&]<typename T>(T& fn, XrInstance from, char const* name) {
+                XrVoidFunction f = nullptr;
+                xr.getProcAddr(from, name, &f);
+                fn = reinterpret_cast<T>(f);
+                if (!f) ERROR("Capture: no {}", name);
+                return f != nullptr;
+            };
+            XrResult (*endFrame)(XrSession, XrFrameEndInfo const*) = nullptr;
+            if (!get(xr.enumerateExtensions, nullptr, "xrEnumerateInstanceExtensionProperties") ||
+                !get(endFrame, instance, "xrEndFrame") || !get(xr.createSwapchain, instance, "xrCreateSwapchain") ||
+                !get(xr.destroySwapchain, instance, "xrDestroySwapchain") ||
+                !get(xr.enumerateImages, instance, "xrEnumerateSwapchainImages") ||
+                !get(xr.acquireImage, instance, "xrAcquireSwapchainImage") || !get(xr.waitImage, instance, "xrWaitSwapchainImage") ||
+                !get(xr.releaseImage, instance, "xrReleaseSwapchainImage") ||
+                !get(xr.createReferenceSpace, instance, "xrCreateReferenceSpace"))
+                return;
+
+            uint32_t count = 0;
+            xr.enumerateExtensions(nullptr, 0, &count, nullptr);
+            std::vector<XrExtensionProperties> extensions(count, {kTypeExtensionProperties, nullptr, {}, 0});
+            xr.enumerateExtensions(nullptr, count, &count, extensions.data());
+            bool const supported = std::any_of(extensions.begin(), extensions.end(), [](auto const& e) {
+                return std::strcmp(e.extensionName, "XR_FB_composition_layer_secure_content") == 0;
+            });
+            INFO("Capture: runtime {} XR_FB_composition_layer_secure_content; hooking xrEndFrame at {}",
+                 supported ? "supports" : "does not support", fmt::ptr(reinterpret_cast<void*>(endFrame)));
+
+            static auto logger = Paper::ConstLoggerContext(MOD_ID);
+            INSTALL_HOOK_DIRECT(logger, EndFrame, reinterpret_cast<void*>(endFrame));
+            installed = true;
+        }
+    }
+
+    namespace {
+        // Meta's runtime treats hidden-from-capture layers as protected video, and stops the
+        // recorder and casting from capturing the game's audio. The sound is the player's own
+        // game, so set the app's policy back to AudioManager.ALLOW_CAPTURE_BY_ALL. Main thread.
+        void AllowAudioCapture() {
+            constexpr jint kAllowCaptureByAll = 1;
+            static jobject audio = nullptr;
+            static jmethodID getPolicy = nullptr, setPolicy = nullptr;
+            static bool failed = false;
+            JNIEnv* env = nullptr;
+            if (failed || !modloader_jvm || modloader_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return;
+            auto check = [&](char const* step) {
+                if (!env->ExceptionCheck()) return true;
+                env->ExceptionClear();
+                ERROR("Capture: could not keep game audio capturable ({})", step);
+                failed = true;
+                return false;
+            };
+            if (!audio) {
+                jclass thread = env->FindClass("android/app/ActivityThread");
+                if (!check("ActivityThread") || !thread) return;
+                jobject app = env->CallStaticObjectMethod(thread, env->GetStaticMethodID(thread, "currentApplication", "()Landroid/app/Application;"));
+                if (!check("currentApplication") || !app) return;
+                jstring name = env->NewStringUTF("audio");
+                jobject manager = env->CallObjectMethod(app, env->GetMethodID(env->GetObjectClass(app), "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;"), name);
+                if (!check("getSystemService") || !manager) return;
+                jclass managerClass = env->GetObjectClass(manager);
+                getPolicy = env->GetMethodID(managerClass, "getAllowedCapturePolicy", "()I");
+                setPolicy = env->GetMethodID(managerClass, "setAllowedCapturePolicy", "(I)V");
+                if (!check("capture policy methods")) return;
+                audio = env->NewGlobalRef(manager);
+            }
+            jint const policy = env->CallIntMethod(audio, getPolicy);
+            if (!check("getAllowedCapturePolicy") || policy == kAllowCaptureByAll) return;
+            env->CallVoidMethod(audio, setPolicy, kAllowCaptureByAll);
+            if (check("setAllowedCapturePolicy")) INFO("Capture: game audio was blocked from capture (policy {}); allowed it again", policy);
+        }
+    }
+
+    void Show(std::vector<FrameLayer> layers, int width, int height) {
+        if (!installRequested.exchange(true)) RenderBridge::QueueCall(Install);
+        // The runtime blocks it on the first frame it sees with our layers, a frame or two after this.
+        static auto lastAudioCheck = std::chrono::steady_clock::time_point{};
+        if (auto now = std::chrono::steady_clock::now(); installed && now - lastAudioCheck > std::chrono::milliseconds(250)) {
+            lastAudioCheck = now;
+            AllowAudioCapture();
+        }
+        RenderBridge::QueueCall([layers = std::move(layers), width, height] {
+            if (!installed) return;
+            std::lock_guard lock(mutex);
+            pending.active = pending.fresh = true;
+            pending.held = false;
+            pending.layers = layers;
+            pending.width = width;
+            pending.height = height;
+        });
+    }
+
+    void Hold() {
+        if (!installRequested) return;
+        RenderBridge::QueueCall([] {
+            std::lock_guard lock(mutex);
+            if (!pending.active || pending.held) return;
+            // The last frame stays in the swapchain; nothing may read the cameras' textures now.
+            pending.fresh = false;
+            pending.held = true;
+            pending.heldSince = std::chrono::steady_clock::now();
+        });
+    }
+
+    void Stop() {
+        if (!installRequested) return;
+        RenderBridge::QueueCall([] {
+            std::lock_guard lock(mutex);
+            pending.active = pending.fresh = pending.held = false;
+        });
+    }
+}

@@ -47,6 +47,8 @@ namespace BeatCam {
             rect->set_anchorMax(Vector2(1, 1));
             rect->set_offsetMin(Vector2(0, 0));
             rect->set_offsetMax(Vector2(0, 0));
+            // On a menu screen the screen's canvas layer decides who sees it (a nested canvas of its
+            // own did not draw), so this preview shows in recordings whenever UI does.
         } else {
             screen->AddComponent<Canvas*>()->set_renderMode(RenderMode::WorldSpace);
         }

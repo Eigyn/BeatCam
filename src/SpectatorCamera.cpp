@@ -10,6 +10,8 @@
 #include <filesystem>
 #include <random>
 #include <string>
+#include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -30,6 +32,8 @@
 #include "UnityEngine/AudioListener.hpp"
 #include "UnityEngine/AudioSettings.hpp"
 #include "UnityEngine/CameraClearFlags.hpp"
+#include "UnityEngine/ColorSpace.hpp"
+#include "UnityEngine/QualitySettings.hpp"
 #include "UnityEngine/Component.hpp"
 #include "UnityEngine/Object.hpp"
 #include "UnityEngine/Quaternion.hpp"
@@ -43,6 +47,7 @@
 #include "UnityEngine/Vector3.hpp"
 #include "System/IntPtr.hpp"
 #include "WorldCamGizmo.hpp"
+#include "XrCapture.hpp"
 #include "beatsaber-hook/shared/utils/typedefs-wrappers.hpp"
 #include "logging.hpp"
 
@@ -56,6 +61,10 @@ using namespace UnityEngine;
 // Vector3 and Quaternion here is constructed with explicit values.
 
 namespace BeatCam {
+    // BeatCam's view replaces the game's in the headset's recorder, casting and streams everywhere,
+    // so the cameras render even with no recording or preview.
+    constexpr bool kReplaceCapture = true;
+
     // One configured camera. The pose logic is ported from Camera2 (MIT):
     // Middlewares/Smoothfollow.cs, Follow360.cs, MovementScriptProcessor.cs and the transformer
     // order of Utils/TransformChain.cs.
@@ -119,6 +128,10 @@ namespace BeatCam {
         std::unique_ptr<WorldCamGizmo> gizmo;
         std::function<void(Pose)> onRelease;
         float elapsed = 0;
+        // Set by RestoreMenuOutputWhenReady until the main camera is no longer the level's.
+        bool waiting = false;
+        float waitTime = 0;
+        Camera* levelCamera = nullptr;  // compared only; it is being destroyed
     };
 
     namespace {
@@ -265,6 +278,9 @@ namespace BeatCam {
             rt->Create();
             if (encoder)
                 rect.texture = uint32_t(reinterpret_cast<uintptr_t>(static_cast<void*>(rt->GetNativeTexturePtr().m_value)));
+            // In a linear-color-space game every target samples as linear (sRGB ones decode, float
+            // and plain ones store linear); in a gamma game all of them hold sRGB-encoded values.
+            rect.linear = QualitySettings::get_activeColorSpace() == ColorSpace::Linear;
             return {rt, rect};
         }
 
@@ -358,7 +374,8 @@ namespace BeatCam {
 
         // Camera2's transformer chain: smooth follow, position offset, 360 follow, movement
         // script, each applied on top of the previous result.
-        void UpdateView(SpectatorState& s, View& v, float dt, float songTime) {
+        // holdScripts: the song is paused, so movement scripts stay where they are.
+        void UpdateView(SpectatorState& s, View& v, float dt, float songTime, bool holdScripts = false) {
             auto const& c = v.config;
             Vector3 pos(0, 0, 0);
             Quaternion rot = kIdentity;
@@ -385,7 +402,7 @@ namespace BeatCam {
             }
 
             if (scripted) {
-                UpdateMovementScript(v, dt, songTime);
+                UpdateMovementScript(v, holdScripts ? 0 : dt, songTime);
                 apply(v.scriptPos, v.scriptRot, false);
             }
 
@@ -418,11 +435,13 @@ namespace BeatCam {
         }
 
         void DropMenuRigIfIdle() {
-            if (menuPreview && !menuPreview->state->selected && !menuPreview->state->output.outputPreview)
+            if (menuPreview && !menuPreview->state->selected && !menuPreview->state->output.outputPreview &&
+                menuPreview->state->output.views.empty())
                 StopMenuPreviews();
         }
 
-        View CreateMenuView(Camera* main, CameraConfig const& config, FrameLayer rect) {
+        // capture: the view also feeds the recorder and casting, which need its GL texture.
+        View CreateMenuView(Camera* main, CameraConfig const& config, FrameLayer rect, bool capture) {
             View view{config};
             auto go = CloneHeadCamera(main, true);
             go->set_name("BeatCam Menu Camera");
@@ -431,7 +450,7 @@ namespace BeatCam {
             view.camera->set_rect(Rect(0, 0, 1, 1));
             view.camera->ResetProjectionMatrix();
             view.camera->ResetWorldToCameraMatrix();
-            auto [texture, layer] = CreateTexture(rect, false, true);
+            auto [texture, layer] = CreateTexture(rect, capture, true);
             view.texture = texture;
             view.layer = layer;
             ConfigureCamera(view.camera.ptr(), config, main, texture);
@@ -449,7 +468,15 @@ namespace BeatCam {
             state.previewParent.clear();
         }
 
+        void ShowMenuCapture(SpectatorState const& output) {
+            if (!kReplaceCapture || output.views.empty()) return;
+            std::vector<FrameLayer> layers;
+            for (auto const& view : output.views) layers.push_back(view.layer);
+            XrCapture::Show(std::move(layers), output.config.width, output.config.height);
+        }
+
         void ClearMenuOutput(SpectatorState& state) {
+            if (!state.views.empty()) XrCapture::Hold();
             state.outputPreview.reset();
             for (auto& v : state.views) v.Release();
             state.views.clear();
@@ -478,7 +505,7 @@ namespace BeatCam {
 
     void SyncMenuOutput(Config const& config, CameraSetup const& setup) {
         Guard("Updating the BeatCam output preview", [&] {
-            if (config.preview == PreviewVisibility::Hidden) {
+            if (config.preview == PreviewVisibility::Hidden && !kReplaceCapture) {
                 if (menuPreview) {
                     ClearMenuOutput(menuPreview->state->output);
                     menuPreview->state->output.config = config;
@@ -489,25 +516,49 @@ namespace BeatCam {
             auto state = GetMenuPreview();
             if (!state) return;
             auto& output = state->output;
+            // Rebuilt cameras keep their smoothing, so a settings change doesn't snap a view to the head.
+            std::unordered_map<std::string, std::pair<Vector3, Quaternion>> smoothing;
+            for (auto const& v : output.views)
+                if (v.smoothReady) smoothing.emplace(v.config.name, std::pair{v.smoothPos, v.smoothRot});
             ClearMenuOutput(output);
             output.config = config;
-            // The world screen uses the output aspect and layer layout at a smaller menu resolution.
-            output.config.width = std::min(config.width, 960);
-            output.config.height = std::max(16, output.config.width * config.height / config.width);
-            for (auto const& camera : CamerasFor(setup, {SceneType::Menu})) {
-                output.views.push_back(CreateMenuView(state->main.ptr(), camera,
-                                                       TextureRect(camera, output.config.width, output.config.height)));
-                RenderNow(output, output.views.back());
+            if (!kReplaceCapture) {
+                // The world screen alone uses the output aspect and layer layout at a smaller menu resolution.
+                output.config.width = std::min(config.width, 960);
+                output.config.height = std::max(16, output.config.width * config.height / config.width);
             }
-            output.outputPreview = ShowOutput(output, false);
+            for (auto const& camera : CamerasFor(setup, {SceneType::Menu})) {
+                auto& view = output.views.emplace_back(CreateMenuView(state->main.ptr(), camera,
+                                                                      TextureRect(camera, output.config.width, output.config.height), kReplaceCapture));
+                if (auto it = smoothing.find(camera.name); it != smoothing.end()) {
+                    view.smoothReady = true;
+                    std::tie(view.smoothPos, view.smoothRot) = it->second;
+                }
+                RenderNow(output, view);
+            }
+            // Right away, so recordings never flash the game's view while cameras are rebuilt.
+            ShowMenuCapture(output);
+            if (output.views.empty()) XrCapture::Stop();
+            if (config.preview != PreviewVisibility::Hidden) output.outputPreview = ShowOutput(output, false);
         });
     }
 
     void RestoreMenuOutput() {
         Guard("Restoring the BeatCam output preview", [] {
-            if (menuPreview && menuPreview->state->output.outputPreview) return;
+            if (menuPreview && (menuPreview->state->output.outputPreview || !menuPreview->state->output.views.empty())) return;
             auto const config = LoadConfig();
-            if (config.preview != PreviewVisibility::Hidden) SyncMenuOutput(config, LoadCameraSetup());
+            if (config.preview != PreviewVisibility::Hidden || kReplaceCapture) SyncMenuOutput(config, LoadCameraSetup());
+        });
+    }
+
+    void RestoreMenuOutputWhenReady() {
+        Guard("Waiting for the menu camera", [] {
+            StopMenuPreviews();
+            auto host = GameObject::New_ctor("BeatCam Menu Preview Rig");
+            menuPreview = host->AddComponent<MenuPreviewRunner*>();
+            menuPreview->state = new MenuPreviewState;
+            menuPreview->state->waiting = true;
+            menuPreview->state->levelCamera = Camera::get_main();
         });
     }
 
@@ -517,7 +568,7 @@ namespace BeatCam {
             if (!state) return;
             ClearSelected(*state);
             state->previewParent = parent;
-            state->selected.emplace(CreateMenuView(state->main.ptr(), camera, SelectedRect(LoadConfig(), camera)));
+            state->selected.emplace(CreateMenuView(state->main.ptr(), camera, SelectedRect(LoadConfig(), camera), false));
             RenderNow(state->output, *state->selected);
             state->selectedScreen = std::make_unique<PreviewScreen>(parent);
             state->selectedScreen->PullForward(kPreviewForward);
@@ -585,6 +636,21 @@ namespace BeatCam {
     void MenuPreviewRunner::LateUpdate() {
         if (!state) return;
         Guard("Rendering the BeatCam menu previews", [&] {
+            if (state->waiting) {
+                Camera* main = Camera::get_main();
+                if (main && main != state->levelCamera) {
+                    INFO("Menu camera is back; starting the menu cameras");
+                    state->waiting = false;
+                    state->main = main;
+                    state->output.head = main->get_transform();
+                    RestoreMenuOutput();
+                } else if ((state->waitTime += Time::get_unscaledDeltaTime()) > 10) {
+                    WARNING("The menu camera did not come back; menu cameras start with the main menu");
+                    get_gameObject()->SetActive(false);
+                    Object::Destroy(get_gameObject());
+                }
+                return;
+            }
             if (!state->main) {
                 get_gameObject()->SetActive(false);
                 Object::Destroy(get_gameObject());
@@ -606,12 +672,13 @@ namespace BeatCam {
                 }
             }
             auto& output = state->output;
-            if (!output.outputPreview && !state->selected) {
+            if (!output.outputPreview && output.views.empty() && !state->selected) {
                 DropMenuRigIfIdle();
                 return;
             }
             state->elapsed += Time::get_unscaledDeltaTime();
-            float const interval = 1.0f / std::min(output.config.fps, 30);
+            // A preview screen alone gets by with 30 fps; recordings and streams get the output rate.
+            float const interval = 1.0f / (kReplaceCapture ? output.config.fps : std::min(output.config.fps, 30));
             if (state->elapsed < interval) return;
             float const step = state->elapsed;
             state->elapsed = std::fmod(step, interval);
@@ -620,6 +687,7 @@ namespace BeatCam {
                 view.camera->Render();
             };
             for (auto& view : output.views) render(view);
+            ShowMenuCapture(output);
             if (state->selected) {
                 state->selectedScreen->FaceViewer(state->main->get_transform()->get_position());
                 render(*state->selected);
@@ -658,8 +726,9 @@ namespace BeatCam {
         if (!loggedDevice) {
             loggedDevice = true;
             int api = SystemInfo::get_graphicsDeviceType().value__;
-            INFO("Device {}, graphics API {} ({})", static_cast<std::string>(SystemInfo::get_deviceModel()), api,
-                 api == 11 ? "OpenGLES3" : api == 21 ? "Vulkan" : "other");
+            INFO("Device {}, graphics API {} ({}), {} color space", static_cast<std::string>(SystemInfo::get_deviceModel()), api,
+                 api == 11 ? "OpenGLES3" : api == 21 ? "Vulkan" : "other",
+                 QualitySettings::get_activeColorSpace() == ColorSpace::Linear ? "linear" : "gamma");
         }
 
         auto main = Camera::get_main();
@@ -677,11 +746,12 @@ namespace BeatCam {
         auto const active = CamerasFor(s.setup, candidates);
         if (active.empty()) {
             WARNING("No cameras assigned to this scene in Scenes.json; not recording");
+            XrCapture::Stop();
             return;
         }
         bool const showOutput = c.preview == PreviewVisibility::MenusAndSongs;
         bool const record = c.enabled && c.renderEnabled;
-        if (!showOutput && !record) {
+        if (!showOutput && !record && !kReplaceCapture) {
             INFO("renderEnabled is false; measuring frame times only");
             return;
         }
@@ -709,7 +779,7 @@ namespace BeatCam {
             go->set_name("BeatCam_" + cfg.name);
             View v{cfg};
             v.camera = go->GetComponent<Camera*>();
-            auto [rt, layer] = CreateTexture(TextureRect(cfg, c.width, c.height), record);
+            auto [rt, layer] = CreateTexture(TextureRect(cfg, c.width, c.height), record || kReplaceCapture);
             v.texture = rt;
             v.layer = layer;
             ConfigureCamera(v.camera.ptr(), cfg, main, rt);
@@ -771,15 +841,17 @@ namespace BeatCam {
             s.windowTime += dt;
             if (s.windowTime >= 30.0f) LogStats(s);
 
-            // Pausing the game pauses the recording, so the file has no pause-menu gap.
+            // Pausing the game pauses the recording, so the file has no pause-menu gap. The cameras
+            // stay live for the preview and the headset's capture, with movement scripts held.
             bool const paused = song && song->get_state() != GlobalNamespace::AudioTimeSyncController_State::Playing;
             if (paused != s.gamePaused) {
                 s.gamePaused = paused;
                 if (s.recording) s.recording->SetPaused(paused);
             }
             if (s.recording && !s.recording->AcceptsVideoFrames()) EndRecording(false);
-            if (paused || (!s.recording && !s.outputPreview) || s.views.empty()) {
-                s.sinceRender = 0;  // time spent paused must not advance movement scripts
+            bool const live = s.outputPreview || kReplaceCapture;
+            if ((paused && !live) || (!s.recording && !live) || s.views.empty()) {
+                s.sinceRender = 0;
                 return;
             }
 
@@ -802,13 +874,14 @@ namespace BeatCam {
             std::vector<FrameLayer> layers;
             for (auto& v : s.views) {
                 if (!v.camera || !v.texture) continue;
-                UpdateView(s, v, step, songTime);
+                UpdateView(s, v, step, songTime, paused);
                 v.camera->Render();
                 layers.push_back(v.layer);
             }
             s.renderCpuMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             s.renders++;
-            if (s.recording) RenderBridge::QueueFrame(s.recording, std::move(layers), s.recording->VideoFramePtsNs());
+            if (kReplaceCapture) XrCapture::Show(layers, s.config.width, s.config.height);
+            if (s.recording && !paused) RenderBridge::QueueFrame(s.recording, std::move(layers), s.recording->VideoFramePtsNs());
         });
     }
 
@@ -833,6 +906,7 @@ namespace BeatCam {
         if (!state) return;
         Guard("Destroying the spectator cameras", [&] {
             EndRecording(false);
+            XrCapture::Hold();  // until the menu cameras take over
             if (audioTap) Object::Destroy(audioTap);
             // Unity queues the texture releases behind our pending render-thread events.
             state->outputPreview.reset();

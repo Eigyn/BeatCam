@@ -14,6 +14,7 @@ BeatCam ports logic from [CS_BeatSaber_Camera2](https://github.com/kinsi55/CS_Be
 | `Middlewares/Smoothfollow.cs`, `Middlewares/Follow360.cs`, `Utils/TransformChain.cs` | `src/SpectatorCamera.cpp` (`UpdateView` and helpers) | First-person smoothing and limits, 360 follow, and the order camera offsets are applied in |
 | `HarmonyPatches/TransparentWalls.cs` | `src/main.cpp` | Moving wall parts to their own layers for transparent or hidden walls |
 | `Utils/GameScenes.cs` (`SongStarted`) | `src/SpectatorCamera.cpp` (`MovePlatformToItsLayer`) | Moving the platform outline to the floor layer |
+| `Utils/GameScenes.cs` (`OnActiveSceneChanged`), `Managers/ScenesManager.cs` (`menuSceneNames`) | `src/main.cpp` (`SceneManager_Internal_ActiveSceneChanged`) | Noticing the return to the menu from the active scene change, and the menu scene names |
 
 ```
 MIT License

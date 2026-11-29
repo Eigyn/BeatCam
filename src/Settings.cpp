@@ -15,6 +15,7 @@
 
 #include "CameraStore.hpp"
 #include "Config.hpp"
+#include "CullingMask.hpp"
 #include "GlobalNamespace/MainSettingsMenuViewController.hpp"
 #include "HMUI/FlowCoordinator.hpp"
 #include "HMUI/SegmentedControlCell.hpp"
@@ -25,6 +26,7 @@
 #include "System/Action_2.hpp"
 #include "TMPro/TextAlignmentOptions.hpp"
 #include "TMPro/TextOverflowModes.hpp"
+#include "UnityEngine/Canvas.hpp"
 #include "UnityEngine/RectTransform.hpp"
 #include "UnityEngine/RectOffset.hpp"
 #include "UnityEngine/Resources.hpp"
@@ -364,7 +366,7 @@ namespace BeatCam::Settings {
             auto it = std::ranges::find(setup.cameras, selected, &CameraConfig::name);
             if (it != setup.cameras.end()) *it = *camera;
             UpdateCameraPreview(*camera);
-            if (config.preview != PreviewVisibility::Hidden) SyncMenuOutput(config, setup);
+            SyncMenuOutput(config, setup);  // recordings and streams show the output even with the preview hidden
             Report("");
             return true;
         }
@@ -406,6 +408,14 @@ namespace BeatCam::Settings {
                 }
             });
             modal->Show();
+            MoveCanvasesToUI();
+        }
+
+        // Our pages are rebuilt after their screens activate, so they need the same pass again.
+        void MoveCanvasesToUI() {
+            for (Component* root : {static_cast<Component*>(center), static_cast<Component*>(cameraListView.ptr()),
+                                    static_cast<Component*>(previewView.ptr())})
+                if (root) Settings::MoveCanvasesToUI(root);
         }
 
         void NameCamera(bool rename) {
@@ -858,6 +868,11 @@ namespace BeatCam::Settings {
         }
     };
 
+    void MoveCanvasesToUI(Component* root) {
+        for (auto canvas : root->GetComponentsInChildren<Canvas*>(true))
+            if (canvas->get_gameObject()->get_layer() == 0) canvas->get_gameObject()->set_layer(Layer::UI);
+    }
+
     void Register() {
         BSML::Register::RegisterMainMenuFlowCoordinator("BeatCam", "Third-person camera recording", csTypeOf(SettingsFlow*));
     }
@@ -868,9 +883,11 @@ namespace BeatCam {
         if (!menu || !menu->active) return;
         try {
             // The preview first: it resets the move handle that the center's button shows.
+            bool const rebuilt = menu->rebuildPreview || menu->rebuildList || menu->rebuild;
             if (menu->rebuildPreview) menu->BuildPreview();
             if (menu->rebuildList) menu->BuildCameraList();
             if (menu->rebuild) menu->Build();
+            if (rebuilt) menu->MoveCanvasesToUI();
         } catch (std::exception const& error) {
             ERROR("Could not build the BeatCam settings: {}", error.what());
             menu->Report("BeatCam settings could not be displayed.");
