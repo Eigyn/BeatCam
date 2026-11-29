@@ -21,6 +21,9 @@ namespace BeatCam {
         PreviewVisibility preview = PreviewVisibility::Hidden;
         // The headset's recorder or stream is set to portrait: the middle of BeatCam's frame fills it.
         bool portraitCapture = false;
+        // The previews mark what a portrait recorder or stream would show.
+        bool showPortrait = false;
+        // The canvas, one of CanvasLayout::kSizes.
         int width = 1280;
         int height = 720;
         int fps = 30;

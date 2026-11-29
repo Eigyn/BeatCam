@@ -32,7 +32,6 @@ namespace BeatCam {
         // Moves a screen placed on a canvas off the canvas, toward the viewer.
         void PullForward(float meters);
         // guides: x positions of vertical guide lines, as fractions of the frame's width.
-        void SetTexture(UnityEngine::Texture* texture, std::span<float const> guides = {});
         void SetLayers(std::span<PreviewLayer const> layers, int width, int height, std::span<float const> guides = {});
 
        private:

@@ -83,7 +83,7 @@ using namespace UnityEngine;
 namespace BeatCam::Settings {
     namespace {
         enum class Page { Cameras, Scenes, Canvas, Recording, Scripts };
-        enum class CameraTab { General, Placement, Visibility, Smoothing, Movement };
+        enum class CameraTab { General, Placement, Visibility, Smoothing, Movement, Display };
         enum class SceneTab { Scenes, Custom };
         enum class RecordingTab { Video, Audio, Preview };
 
@@ -96,9 +96,12 @@ namespace BeatCam::Settings {
             <tab tags='beatcam-page' tab-name='Movement Scripts'/>
         )BSML";
 
-        std::vector<std::string_view> SubTabs(Page page) {
+        // display: Move Display revealed the Display sub tab.
+        std::vector<std::string_view> SubTabs(Page page, bool display) {
             switch (page) {
-                case Page::Cameras: return {"General", "Placement", "Visibility", "Smoothing", "Movement"};
+                case Page::Cameras:
+                    if (display) return {"General", "Placement", "Visibility", "Smoothing", "Movement", "Display"};
+                    return {"General", "Placement", "Visibility", "Smoothing", "Movement"};
                 case Page::Scenes: return {"Scenes", "Custom scenes"};
                 case Page::Recording: return {"Video", "Audio", "Preview"};
                 case Page::Canvas:
@@ -336,7 +339,9 @@ namespace BeatCam::Settings {
         SafePtrUnity<GameObject> centerContent, cameraListPanel, previewPanel;
         SafePtrUnity<HMUI::CurvedTextMeshPro> statusText;
         SafePtrUnity<HMUI::CurvedTextMeshPro> layerText;  // the camera list's layer value
-        bool showAllCameras = false;                       // the preview shows every camera, not the selected one
+        bool displayRevealed = false;                      // Move Display shows the Display sub tab from then on
+        // Display's X, Y, Width and Height, refreshed in place when the selection changes.
+        std::array<SafePtrUnity<BSML::IncrementSetting>, 4> displayControls;
         SafePtrUnity<BSML::ModalView> modal;
         CameraSetup setup;
         Config config;
@@ -390,8 +395,45 @@ namespace BeatCam::Settings {
             selected = name;
             Report("");
             ShowLayer();
-            rebuildPreview = true;
+            SelectPreviewCamera(name);
+            ShowTitle();
+            if (OnDisplayTab() && RefreshDisplay()) return;
             if (page == Page::Cameras || page == Page::Scenes) rebuild = true;
+        }
+
+        bool OnDisplayTab() const { return page == Page::Cameras && CameraTab(subTab[int(Page::Cameras)]) == CameraTab::Display; }
+
+        void ShowTitle() {
+            auto camera = CurrentCamera();
+            if (flow) flow->SetTitle(camera ? "BeatCam - " + camera->name : "BeatCam", HMUI::ViewController::AnimationType::None);
+        }
+
+        // The Display controls show the selected camera's area, as it is drawn, with limits that keep
+        // it on the canvas. False when they aren't built.
+        bool RefreshDisplay() {
+            auto camera = CurrentCamera();
+            if (!camera || !std::ranges::all_of(displayControls, [](auto const& c) { return bool(c); })) return false;
+            auto const a = CanvasLayout::Fit(camera->viewRect);
+            float const values[]{a.x, a.y, a.width, a.height};
+            float const mins[]{0, 0, CanvasLayout::kMinSize, CanvasLayout::kMinSize};
+            float const maxes[]{1 - a.width, 1 - a.height, 1 - a.x, 1 - a.y};
+            for (int i = 0; i < 4; ++i) {
+                displayControls[i]->minValue = mins[i];
+                displayControls[i]->maxValue = maxes[i];
+                displayControls[i]->set_Value(values[i]);
+            }
+            return true;
+        }
+
+        void OpenPage(Page target, int sub) {
+            if (!tabs) return;
+            StopMoving();
+            page = target;
+            subTab[int(target)] = sub;
+            tabs->textSegmentedControl->SelectCellWithNumber(int(target));
+            tabs->TabSelected(tabs->textSegmentedControl, int(target));
+            Report("");
+            rebuild = true;
         }
 
         void StopMoving() {
@@ -402,7 +444,8 @@ namespace BeatCam::Settings {
             SyncMenuOutput(config, setup);
         }
 
-        bool ChangeCamera(std::function<void(CameraConfig&)> const& change) {
+        // moved: only the camera's area position or layer changed, so the output keeps its textures.
+        bool ChangeCamera(std::function<void(CameraConfig&)> const& change, bool moved = false) {
             auto camera = UpdateCamera(selected, change);
             if (!camera) {
                 Report("Camera changes could not be saved.");
@@ -413,7 +456,8 @@ namespace BeatCam::Settings {
             auto it = std::ranges::find(setup.cameras, selected, &CameraConfig::name);
             if (it != setup.cameras.end()) *it = *camera;
             UpdateCameraPreview(*camera);
-            SyncMenuOutput(config, setup);  // recordings and streams show the output even with the preview hidden
+            // Recordings and streams show the output even with the preview hidden.
+            if (!moved || !MoveMenuOutputCamera(*camera)) SyncMenuOutput(config, setup);
             Report("");
             return true;
         }
@@ -427,7 +471,8 @@ namespace BeatCam::Settings {
                 return;
             }
             bool const resized = config.width != edited.width || config.height != edited.height || config.fps != edited.fps;
-            bool const sync = resized || config.preview != edited.preview || config.portraitCapture != edited.portraitCapture;
+            bool const sync = resized || config.preview != edited.preview || config.portraitCapture != edited.portraitCapture ||
+                              config.showPortrait != edited.showPortrait;
             // A running video keeps its size and frame rate, so it ends here and a new one can start.
             bool const saved = resized && ManualRecordingActive();
             if (saved) StopManualRecording();
@@ -610,11 +655,11 @@ namespace BeatCam::Settings {
             RemovePanel(cameraListPanel);
             auto root = Panel(cameraListView->get_transform(), .05f, .10f, .95f, .88f);
             cameraListPanel = root->get_gameObject();
-            Hint(Button(root, showAllCameras ? "Show selected camera" : "Show all cameras", .02f, .86f, .66f, .99f, [this] {
-                showAllCameras = !showAllCameras;
-                rebuildPreview = rebuildList = true;  // the list relabels this button
-            }), showAllCameras ? "Show only the camera selected in the list."
-                               : "Show every camera, whatever its scene, stacked by layer with its area outlined and named.");
+            auto moveDisplay = Button(root, "Move Display", .02f, .86f, .66f, .99f, [this] {
+                displayRevealed = true;
+                OpenPage(Page::Cameras, int(CameraTab::Display));
+            });
+            Hint(moveDisplay, "Set where the selected camera's picture sits on the canvas and how big it is.");
             auto listArea = Panel(root, .02f, .03f, .66f, .82f);
             auto size = listArea->get_rect();
             auto list = BSML::Lite::CreateScrollableList(listArea, Vector2(0, 0),
@@ -631,6 +676,7 @@ namespace BeatCam::Settings {
             list->tableView->ReloadData();
             auto const picked = std::ranges::find(setup.cameras, selected, &CameraConfig::name);
             bool const hasCamera = picked != setup.cameras.end();
+            moveDisplay->set_interactable(hasCamera);
             if (hasCamera) {
                 int const index = int(picked - setup.cameras.begin());
                 list->tableView->SelectCellWithIdx(index, false);
@@ -649,7 +695,8 @@ namespace BeatCam::Settings {
             Hint(Label(root, "Layer", 3.2f, .69f, .22f, .99f, .32f), layerHint);
             for (int step : {-1, 1}) {
                 auto button = Button(root, step < 0 ? "-" : "+", step < 0 ? .69f : .89f, .06f, step < 0 ? .79f : .99f, .20f, [this, step] {
-                    if (auto camera = CurrentCamera()) ChangeCamera([layer = std::clamp(camera->layer + step, -1000, 1000)](CameraConfig& c) { c.layer = layer; });
+                    if (auto camera = CurrentCamera())
+                        ChangeCamera([layer = std::clamp(camera->layer + step, -1000, 1000)](CameraConfig& c) { c.layer = layer; }, true);
                     ShowLayer();
                 });
                 button->set_interactable(hasCamera);
@@ -672,12 +719,8 @@ namespace BeatCam::Settings {
             RemovePanel(previewPanel);
             auto root = Panel(previewView->get_transform(), -.06f, .03f, 1.06f, .97f);
             previewPanel = root->get_gameObject();
-            auto camera = CurrentCamera();
-            if (camera) OpenCameraPreview(root, *camera, showAllCameras);
-            else Label(root, "No camera selected", 3.6f, .1f, .4f, .9f, .6f);
-            // The title bar names what the preview shows.
-            if (flow) flow->SetTitle(showAllCameras ? "BeatCam - All cameras" : camera ? "BeatCam - " + camera->name : "BeatCam",
-                                     HMUI::ViewController::AnimationType::None);
+            OpenCameraPreview(root, config, setup, selected);
+            ShowTitle();  // the title bar names the highlighted camera
         }
 
         // Smooth-follow limits. The far end of a slider means no limit (Camera2 writes Infinity).
@@ -797,14 +840,35 @@ namespace BeatCam::Settings {
                     for (int i = 0; i < 3; ++i)
                         number(rotations[i], std::format("{}, in degrees.", turns[i]),
                                camera->targetRot[i], 1, -360, 360, [i](auto& c, auto v) { c.targetRot[i] = v; });
-                    number("Frame X", "Left edge of this camera's picture in the video. 0 is the left side, 1 the right.",
-                           camera->viewRect.x, .05f, -1, 2, [](auto& c, auto v) { c.viewRect.x = v; });
-                    number("Frame Y", "Bottom edge of this camera's picture in the video. 0 is the bottom, 1 the top.",
-                           camera->viewRect.y, .05f, -1, 2, [](auto& c, auto v) { c.viewRect.y = v; });
-                    number("Frame width", "Width of this camera's picture in the video. 1 is the full width.",
-                           camera->viewRect.width, .05f, .05f, 2, [](auto& c, auto v) { c.viewRect.width = v; });
-                    number("Frame height", "Height of this camera's picture in the video. 1 is the full height.",
-                           camera->viewRect.height, .05f, .05f, 2, [](auto& c, auto v) { c.viewRect.height = v; });
+                    break;
+                }
+                case CameraTab::Display: {
+                    // Camera2's Display tab: the lower-left corner and size, as fractions of the canvas.
+                    // A move stops at the edge without resizing; a resize stops there with the corner held.
+                    struct Control {
+                        char const* label;
+                        char const* hint;
+                        bool size;
+                    };
+                    constexpr Control controls[]{
+                        {"X", "Left edge of this camera's picture on the canvas. 0 is the left side.", false},
+                        {"Y", "Bottom edge of this camera's picture on the canvas. 0 is the bottom.", false},
+                        {"Width", "Width of this camera's picture. 1 is the full canvas.", true},
+                        {"Height", "Height of this camera's picture. 1 is the full canvas.", true}};
+                    for (int i = 0; i < 4; ++i) {
+                        auto setting = BSML::Lite::CreateIncrementSetting(rows, controls[i].label, 2, .05f, 0, 0, 1, [this, i](float v) {
+                            bool const size = i >= 2;
+                            ChangeCamera([i, v, size](CameraConfig& c) {
+                                auto const a = CanvasLayout::Fit(c.viewRect);
+                                c.viewRect = size ? CanvasLayout::Resize(a, i == 2 ? v : a.width, i == 3 ? v : a.height)
+                                                  : CanvasLayout::Move(a, i == 0 ? v : a.x, i == 1 ? v : a.y);
+                            }, !size);
+                            RefreshDisplay();  // the edge limits follow
+                        });
+                        Hint(setting, controls[i].hint);
+                        displayControls[i] = setting;
+                    }
+                    RefreshDisplay();
                     break;
                 }
                 case CameraTab::Visibility:
@@ -933,26 +997,21 @@ namespace BeatCam::Settings {
 
         // The screen every camera is laid out on, like Camera2's monitor.
         void CanvasPage(GameObject* rows) {
-            constexpr std::array<std::pair<int, int>, 3> sizes{{{1280, 720}, {1920, 1080}, {2560, 1440}}};
-            std::vector<std::string> names{"720p", "1080p", "1440p"};
-            auto const current = size_t(std::ranges::find(sizes, std::pair{config.width, config.height}) - sizes.begin());
-            // ASCII only: Choice matches the label the dropdown returns, and "×" did not match.
-            if (current == sizes.size()) names.push_back(std::to_string(config.width) + " x " + std::to_string(config.height));
+            std::vector<std::string> names;
+            for (auto const& size : CanvasLayout::kSizes) names.emplace_back(size.name);
+            auto const current = size_t(std::ranges::find(CanvasLayout::kSizes, config.height, &CanvasLayout::Size::height) - CanvasLayout::kSizes.begin());
             Choice(rows->get_transform(), "Resolution",
                    "The 16:9 screen BeatCam's cameras are laid out on. BeatCam's videos and the headset's recorder and streams "
-                   "show it. Higher is sharper but costs more performance.",
-                   std::move(names), current, [this, sizes](size_t i) {
-                if (i >= sizes.size()) return;
-                ChangeOutput([size = sizes[i]](Config& c) { c.width = size.first; c.height = size.second; }, true);
+                   "show it. Camera positions and sizes keep their place at every resolution. Higher is sharper but costs more performance.",
+                   std::move(names), current, [this](size_t i) {
+                if (i >= CanvasLayout::kSizes.size()) return;
+                ChangeOutput([size = CanvasLayout::kSizes[i]](Config& c) { c.width = size.width; c.height = size.height; }, true);
                 rebuildPreview = true;
             });
-            Hint(BSML::Lite::CreateToggle(rows, "Portrait", config.portraitCapture, [this](bool value) {
-                ChangeOutput([=](Config& c) { c.portraitCapture = value; }, true);
+            Hint(BSML::Lite::CreateToggle(rows, "Show Portrait", config.showPortrait, [this](bool value) {
+                ChangeOutput([=](Config& c) { c.showPortrait = value; });
                 rebuildPreview = true;
-            }), "Turn on when the Quest recorder or a streaming app is set to portrait. It shows the part of the canvas "
-                "between the preview's yellow lines; BeatCam's own videos stay 16:9.");
-            if (config.portraitCapture)
-                RowText(rows, "Portrait shows about a third of the canvas, stretched to fill the frame, so 1440p looks sharpest.");
+            }), "Draws two lines on the preview around what the Quest recorder or a streaming app captures when set to portrait.");
             auto reset = BSML::Lite::CreateUIButton(rows, "Reset all settings to default", [this] { ResetAll(); });
             Hint(reset, "Every BeatCam setting back to a fresh install: one Main camera, the default scenes and recording "
                         "settings. Movement scripts stay.");
@@ -964,7 +1023,6 @@ namespace BeatCam::Settings {
                 if (ManualRecordingActive()) StopManualRecording();
                 bool const ok = ResetConfig() & ResetCameraSetup();  // both, even if one fails
                 selected.clear();  // Reload selects the default camera
-                showAllCameras = false;
                 RefreshAll(true);
                 Report(ok ? "All settings were reset to default." : "Some settings could not be reset. See BeatCam.log.");
                 return true;
@@ -1004,6 +1062,12 @@ namespace BeatCam::Settings {
                     Hint(BSML::Lite::CreateIncrementSetting(rows, "Bitrate (Mbps)", 1, .5f, float(config.bitrate) / 1'000'000, 1, 40,
                         [this](float value) { ChangeOutput([=](Config& c) { c.bitrate = int(value * 1'000'000); }); }),
                          "Video quality. Higher looks better but makes bigger files.");
+                    Hint(BSML::Lite::CreateToggle(rows, "Record in portrait mode", config.portraitCapture, [this](bool value) {
+                        ChangeOutput([=](Config& c) { c.portraitCapture = value; }, true);
+                    }), "Turn on when the Quest recorder or a streaming app is set to portrait: the middle of the canvas, between "
+                        "Show Portrait's lines, fills the tall frame. BeatCam's own videos stay 16:9.");
+                    if (config.portraitCapture)
+                        RowText(rows, "Portrait shows about a third of the canvas, stretched to fill the frame, so 1440p looks sharpest.");
                     if (config.width >= 1920 && config.fps >= 60)
                         RowText(rows, "High resolution at 60 FPS or more may drop headset frames.");
                     break;
@@ -1090,10 +1154,11 @@ namespace BeatCam::Settings {
             if (!tabs) BuildShell();
             RemoveDialog();
             RemovePanel(centerContent);
+            for (auto& control : displayControls) control.clear();
             auto body = Panel(tabs->tabs[int(page)]->get_transform(), 0, 0, 1, 1);
             centerContent = body->get_gameObject();
             RectTransform* area = body;
-            if (auto names = SubTabs(page); !names.empty()) {
+            if (auto names = SubTabs(page, displayRevealed); !names.empty()) {
                 float const height = std::max(4.5f, tabSize.y * .7f);
                 SubTabBar(body, std::move(names), height, subTab[int(page)], [this](int index) {
                     if (subTab[int(page)] == index) return;

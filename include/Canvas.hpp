@@ -1,0 +1,71 @@
+#pragma once
+
+#include <array>
+#include <cmath>
+
+// The canvas: the 16:9 screen BeatCam's cameras are laid out on, like Camera2's monitor. The
+// settings controls, previews, recordings and the headset's capture all place cameras through
+// these functions, so they agree to the pixel.
+namespace BeatCam::CanvasLayout {
+    struct Size {
+        int width, height;
+        char const* name;
+    };
+    inline constexpr std::array<Size, 3> kSizes{{{1280, 720, "720p"}, {1920, 1080, "1080p"}, {2560, 1440, "1440p"}}};
+
+    // The preset closest in height, the lower one on a tie.
+    constexpr Size const& Nearest(int height) {
+        auto distance = [height](Size const& s) { return s.height > height ? s.height - height : height - s.height; };
+        Size const* best = &kSizes[0];
+        for (auto const& size : kSizes)
+            if (distance(size) < distance(*best)) best = &size;
+        return *best;
+    }
+
+    // A camera's part of the canvas as fractions of it, x and y from the lower-left corner.
+    struct Area {
+        float x = 0, y = 0, width = 1, height = 1;
+    };
+    inline constexpr float kMinSize = .05f;
+
+    // NaN-safe: anything not >= lo becomes lo.
+    constexpr float Clamp(float v, float lo, float hi) { return v >= lo ? (v <= hi ? v : hi) : lo; }
+
+    // Inside the canvas: the size fitted first, then the corner shifted in. Older files can reach past it.
+    constexpr Area Fit(Area a) {
+        a.width = Clamp(a.width, kMinSize, 1);
+        a.height = Clamp(a.height, kMinSize, 1);
+        a.x = Clamp(a.x, 0, 1 - a.width);
+        a.y = Clamp(a.y, 0, 1 - a.height);
+        return a;
+    }
+
+    // Moving stops at the edge without resizing.
+    constexpr Area Move(Area a, float x, float y) {
+        a = Fit(a);
+        a.x = Clamp(x, 0, 1 - a.width);
+        a.y = Clamp(y, 0, 1 - a.height);
+        return a;
+    }
+
+    // Resizing stops at the edge with the lower-left corner held.
+    constexpr Area Resize(Area a, float width, float height) {
+        a = Fit(a);
+        a.width = Clamp(width, kMinSize, 1 - a.x);
+        a.height = Clamp(height, kMinSize, 1 - a.y);
+        return a;
+    }
+
+    struct Pixels {
+        int x, y, width, height;
+    };
+
+    // The area in a width x height canvas. Its size depends only on the area's size, so a moved
+    // camera keeps its texture, and the corner is clamped after rounding so no pixel spills over.
+    inline Pixels ToPixels(Area a, int width, int height) {
+        a = Fit(a);
+        auto round = [](float v, int lo, int hi) { int const r = int(std::lround(v)); return r < lo ? lo : r > hi ? hi : r; };
+        int const w = round(a.width * width, 1, width), h = round(a.height * height, 1, height);
+        return {round(a.x * width, 0, width - w), round(a.y * height, 0, height - h), w, h};
+    }
+}

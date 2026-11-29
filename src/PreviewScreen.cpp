@@ -161,20 +161,6 @@ namespace BeatCam {
         transform->set_localPosition(position);
     }
 
-    void PreviewScreen::SetTexture(Texture* texture, std::span<float const> guides) {
-        ClearImages();
-        if (!texture) return;
-        auto frame = NewRect("BeatCam Preview Frame", screen->get_transform());
-        auto aspect = frame->get_gameObject()->AddComponent<UI::AspectRatioFitter*>();
-        aspect->set_aspectRatio(float(texture->get_width()) / texture->get_height());
-        aspect->set_aspectMode(UI::AspectRatioFitter::AspectMode::FitInParent);
-        Rect const whole(0, 0, 1, 1);
-        AddImage(frame, nullptr, Color(0, 0, 0, 1), whole, whole);
-        AddImage(frame, texture, Color(1, 1, 1, 1), whole, whole);
-        AddFrame(frame);
-        AddGuides(frame, guides);
-    }
-
     void PreviewScreen::ClearImages() {
         auto parent = screen->get_transform();
         for (int i = parent->get_childCount() - 1; i >= 0; --i) {

@@ -8,6 +8,7 @@
 #include "UnityEngine/Pose.hpp"
 #include "custom-types/shared/macros.hpp"
 #include <functional>
+#include <string>
 
 namespace BeatCam {
     struct SpectatorState;
@@ -21,12 +22,19 @@ namespace BeatCam {
     // When a menu scene turns active: after a level the level's camera is briefly still the main
     // one, so the menu cameras start once the menu's own camera takes over.
     void RestoreMenuOutputWhenReady();
-    // showAll: show every menu camera stacked by layer (as recorded) instead of this one.
-    void OpenCameraPreview(UnityEngine::Transform* parent, CameraConfig const& camera, bool showAll = false);
+    // The settings monitor on parent: every camera of setup, whatever its scene, stacked by layer
+    // on config's canvas as recorded, each one's area outlined and named and selected highlighted.
+    // No cameras shows the empty canvas.
+    void OpenCameraPreview(UnityEngine::Transform* parent, Config const& config, CameraSetup const& setup, std::string const& selected);
+    // A camera's settings changed. A camera that only moved keeps its texture.
     void UpdateCameraPreview(CameraConfig const& camera);
+    void SelectPreviewCamera(std::string const& name);
     void CloseCameraPreview();
     void StopMenuPreviews();
-    // The callback receives the pose when the trigger is released.
+    // A camera's area moved or its layer changed: the menu output keeps its textures. False when
+    // its size changed, so the output needs SyncMenuOutput.
+    bool MoveMenuOutputCamera(CameraConfig const& camera);
+    // For the selected camera. The callback receives the pose when the trigger is released.
     void SetMenuCameraGizmo(std::function<void(UnityEngine::Pose)> onRelease);
 
     // A recording the player starts and stops, of BeatCam's output in every scene (menus, songs

@@ -124,10 +124,12 @@ namespace BeatCam {
         SafePtrUnity<Camera> main;
         SafePtrUnity<Transform> previewParent;
         SpectatorState output;
-        std::optional<View> selected;
-        std::unique_ptr<PreviewScreen> selectedScreen;
-        bool showingOutput = false;  // selectedScreen shows every camera (allViews), not the selected one
-        std::vector<View> allViews;
+        // The settings monitor: every camera of the setup, whatever its scene, stacked by layer with
+        // each one's area outlined and named. Small views of the same canvas, rendered while shown.
+        std::unique_ptr<PreviewScreen> monitor;
+        std::vector<View> monitorViews;  // drawn through ByLayer
+        Config monitorConfig;            // its canvas and portrait lines
+        std::string selected;            // highlighted, and the one the handle moves
         std::unique_ptr<WorldCamGizmo> gizmo;
         std::function<void(Pose)> onRelease;
         float elapsed = 0;
@@ -295,28 +297,19 @@ namespace BeatCam {
             return clone;
         }
 
-        // The camera's own texture, sized like its part of the video (Camera2 Cam.UpdateRenderTextureAndView,
-        // without render scale), and where that part sits.
+        // The camera's own texture, sized like its part of the canvas (Camera2 Cam.UpdateRenderTextureAndView,
+        // without render scale, kept inside the canvas), and where that part sits.
         FrameLayer TextureRect(CameraConfig const& c, int outWidth, int outHeight) {
-            auto const& r = c.viewRect;
-            // Camera2 limits a view to twice the screen size.
-            int const w = int(std::lround(std::clamp(r.width * outWidth, 16.0f, float(2 * outWidth))));
-            int const h = int(std::lround(std::clamp(r.height * outHeight, 16.0f, float(2 * outHeight))));
-            return {0, int(std::lround(std::clamp(r.x, -2.0f, 2.0f) * outWidth)),
-                    int(std::lround(std::clamp(r.y, -2.0f, 2.0f) * outHeight)), w, h};
+            auto const p = CanvasLayout::ToPixels(c.viewRect, outWidth, outHeight);
+            return {0, p.x, p.y, p.width, p.height};
         }
 
-        // A portrait recorder shows the canvas's middle 9:16 at full height (see XrCapture). Its edges
-        // as fractions of area, a part of the width x height canvas, where they fall inside it.
-        std::vector<float> PortraitGuides(Config const& config, FrameLayer const& area, int width, int height) {
-            std::vector<float> guides;
-            if (!config.portraitCapture) return guides;
+        // A portrait recorder shows the canvas's middle 9:16 at full height (see XrCapture): the x
+        // positions of its edges as fractions of a width x height canvas, when the lines are on.
+        std::vector<float> PortraitGuides(Config const& config, int width, int height) {
+            if (!config.showPortrait) return {};
             float const half = std::min(1.0f, height * 9.0f / 16 / width) / 2;
-            for (float const edge : {.5f - half, .5f + half}) {
-                float const x = (edge * width - area.x) / area.width;
-                if (x > 0 && x < 1) guides.push_back(x);
-            }
-            return guides;
+            return {.5f - half, .5f + half};
         }
 
         std::pair<RenderTexture*, FrameLayer> CreateTexture(FrameLayer rect, bool encoder, bool menu = false) {
@@ -356,6 +349,14 @@ namespace BeatCam {
             cam->set_cullingMask(BuildCullingMask(main->get_cullingMask(), c));
         }
 
+        // Views in drawing order, low layers first; the list itself keeps its order (views don't move).
+        std::vector<View const*> ByLayer(std::vector<View> const& views) {
+            std::vector<View const*> order;
+            for (auto const& v : views) order.push_back(&v);
+            std::ranges::stable_sort(order, {}, [](View const* v) { return v->config.layer; });
+            return order;
+        }
+
         std::unique_ptr<PreviewScreen> ShowOutput(SpectatorState const& s, bool inSong) {
             auto screen = std::make_unique<PreviewScreen>(nullptr);
             float const aspect = float(s.config.width) / s.config.height;
@@ -363,9 +364,8 @@ namespace BeatCam {
             screen->PlaceInWorld(inSong ? Vector3(2.15f, 1.62f, 3.5f) : Vector3(2.1f, 1.85f, 3.1f),
                                  Quaternion::Euler(0, inSong ? 25 : 30, 0), width, width / aspect);
             std::vector<PreviewLayer> layers;
-            for (auto const& v : s.views) layers.push_back({v.texture.ptr(), v.layer});
-            int const w = s.config.width, h = s.config.height;
-            screen->SetLayers(layers, w, h, PortraitGuides(s.config, {0, 0, 0, w, h}, w, h));
+            for (auto v : ByLayer(s.views)) layers.push_back({v->texture.ptr(), v->layer});
+            screen->SetLayers(layers, s.config.width, s.config.height, PortraitGuides(s.config, s.config.width, s.config.height));
             return screen;
         }
 
@@ -500,7 +500,7 @@ namespace BeatCam {
         }
 
         void DropMenuRigIfIdle() {
-            if (menuPreview && !menuPreview->state->selected && !menuPreview->state->output.outputPreview &&
+            if (menuPreview && !menuPreview->state->monitor && !menuPreview->state->output.outputPreview &&
                 menuPreview->state->output.views.empty())
                 StopMenuPreviews();
         }
@@ -524,47 +524,28 @@ namespace BeatCam {
             return view;
         }
 
-        void ReleaseAllViews(MenuPreviewState& state) {
-            for (auto& v : state.allViews) v.Release();
-            state.allViews.clear();
+        // The monitor's canvas: the output's shape at a cheaper size, so cameras sit where they record.
+        std::pair<int, int> MonitorSize(Config const& config) { return {640, std::max(16, 640 * config.height / config.width)}; }
+
+        View* FindView(std::vector<View>& views, std::string const& name) {
+            auto it = std::ranges::find_if(views, [&](View const& v) { return v.config.name == name; });
+            return it == views.end() ? nullptr : &*it;
         }
 
-        // The settings preview showing every camera of the setup, whatever its scene, stacked by
-        // layer with each one's area outlined and named, instead of the selected camera (which
-        // stays set up for its handle and settings). Small views, rendered only while shown.
-        void ShowOutputOnPreview(MenuPreviewState& state, CameraSetup const& setup) {
-            if (!state.showingOutput || !state.selectedScreen) return;
-            // Rebuilt cameras keep their smoothing, so a settings change doesn't snap a view to the head.
-            std::unordered_map<std::string, std::pair<Vector3, Quaternion>> smoothing;
-            for (auto const& v : state.allViews)
-                if (v.smoothReady) smoothing.emplace(v.config.name, std::pair{v.smoothPos, v.smoothRot});
-            ReleaseAllViews(state);
-            auto const config = LoadConfig();
-            int const width = 640, height = std::max(16, 640 * config.height / config.width);
-            auto cameras = setup.cameras;
-            std::ranges::stable_sort(cameras, {}, &CameraConfig::layer);
+        void ComposeMonitor(MenuPreviewState& state) {
+            auto const [width, height] = MonitorSize(state.monitorConfig);
             std::vector<PreviewLayer> layers;
-            for (auto const& camera : cameras) {
-                auto& view = state.allViews.emplace_back(CreateMenuView(state.main.ptr(), camera, TextureRect(camera, width, height), false));
-                if (auto it = smoothing.find(camera.name); it != smoothing.end()) {
-                    view.smoothReady = true;
-                    std::tie(view.smoothPos, view.smoothRot) = it->second;
-                }
-                RenderNow(state.output, view);
-                bool const selected = state.selected && state.selected->config.name == camera.name;
-                layers.push_back({view.texture.ptr(), view.layer, camera.name, selected});
-            }
-            state.selectedScreen->SetLayers(layers, width, height, PortraitGuides(config, {0, 0, 0, width, height}, width, height));
+            for (auto view : ByLayer(state.monitorViews))
+                layers.push_back({view->texture.ptr(), view->layer, view->config.name, view->config.name == state.selected});
+            state.monitor->SetLayers(layers, width, height, PortraitGuides(state.monitorConfig, width, height));
         }
 
-        void ClearSelected(MenuPreviewState& state) {
+        void ClearMonitor(MenuPreviewState& state) {
             state.gizmo.reset();
             state.onRelease = {};
-            state.showingOutput = false;
-            ReleaseAllViews(state);
-            state.selectedScreen.reset();
-            if (state.selected) state.selected->Release();
-            state.selected.reset();
+            state.monitor.reset();
+            for (auto& v : state.monitorViews) v.Release();
+            state.monitorViews.clear();
             state.previewParent.clear();
         }
 
@@ -572,7 +553,7 @@ namespace BeatCam {
         void ShowMenuCapture(SpectatorState const& output) {
             if (!kReplaceCapture || output.views.empty()) return;
             std::vector<FrameLayer> layers;
-            for (auto const& view : output.views) layers.push_back(view.layer);
+            for (auto view : ByLayer(output.views)) layers.push_back(view->layer);
             FeedManualRecording(layers, output.config.width, output.config.height);
             XrCapture::Show(std::move(layers), output.config.width, output.config.height, output.config.portraitCapture);
         }
@@ -599,18 +580,6 @@ namespace BeatCam {
         // How far the settings preview sits in front of its screen, toward the player, in meters.
         // shortcut: a fixed guess (0.4 was still too far); tune with the distance logged in OpenCameraPreview.
         constexpr float kPreviewForward = 1.0f;
-
-        FrameLayer SelectedRect(Config const& output, CameraConfig const& camera) {
-            return TextureRect(camera, 640, std::max(16, 640 * output.height / output.width));
-        }
-
-        // The selected camera alone, with the portrait guides that cross its part of the canvas.
-        void ShowSelected(MenuPreviewState& state) {
-            auto const config = LoadConfig();
-            auto const& view = *state.selected;
-            state.selectedScreen->SetTexture(view.texture.ptr(),
-                                             PortraitGuides(config, view.layer, 640, std::max(16, 640 * config.height / config.width)));
-        }
     }
 
     void SyncMenuOutput(Config const& config, CameraSetup const& setup) {
@@ -648,7 +617,6 @@ namespace BeatCam {
             }
             // Right away, so recordings never flash the game's view while cameras are rebuilt.
             ShowMenuCapture(output);
-            ShowOutputOnPreview(*state, setup);  // a camera changed
             if (output.views.empty()) XrCapture::Stop();
             if (config.preview != PreviewVisibility::Hidden) output.outputPreview = ShowOutput(output, false);
         });
@@ -726,65 +694,111 @@ namespace BeatCam {
         });
     }
 
-    void OpenCameraPreview(Transform* parent, CameraConfig const& camera, bool showAll) {
-        Guard("Opening the BeatCam camera preview", [&] {
+    void OpenCameraPreview(Transform* parent, Config const& config, CameraSetup const& setup, std::string const& selected) {
+        Guard("Opening the BeatCam monitor", [&] {
             auto state = GetMenuPreview();
             if (!state) return;
-            ClearSelected(*state);
+            // Rebuilt cameras keep their smoothing, so reopening doesn't snap a view to the head.
+            std::unordered_map<std::string, std::pair<Vector3, Quaternion>> smoothing;
+            for (auto const& v : state->monitorViews)
+                if (v.smoothReady) smoothing.emplace(v.config.name, std::pair{v.smoothPos, v.smoothRot});
+            ClearMonitor(*state);
             state->previewParent = parent;
-            state->selected.emplace(CreateMenuView(state->main.ptr(), camera, SelectedRect(LoadConfig(), camera), false));
-            RenderNow(state->output, *state->selected);
-            state->selectedScreen = std::make_unique<PreviewScreen>(parent);
-            state->selectedScreen->PullForward(kPreviewForward);
+            state->monitorConfig = config;
+            state->selected = selected;
+            auto const [width, height] = MonitorSize(config);
+            for (auto const& camera : setup.cameras) {
+                auto& view = state->monitorViews.emplace_back(CreateMenuView(state->main.ptr(), camera, TextureRect(camera, width, height), false));
+                if (auto it = smoothing.find(camera.name); it != smoothing.end()) {
+                    view.smoothReady = true;
+                    std::tie(view.smoothPos, view.smoothRot) = it->second;
+                }
+                RenderNow(state->output, view);
+            }
+            state->monitor = std::make_unique<PreviewScreen>(parent);
+            state->monitor->PullForward(kPreviewForward);
             auto const head = state->main->get_transform()->get_position();
             auto const at = parent->get_position();
             INFO("Settings preview screen is {:.2f} m from the head before moving {:.2f} m closer",
                  std::sqrt((at.x - head.x) * (at.x - head.x) + (at.z - head.z) * (at.z - head.z)), kPreviewForward);
-            state->showingOutput = showAll;
-            if (showAll) ShowOutputOnPreview(*state, LoadCameraSetup());
-            else ShowSelected(*state);
-            state->selectedScreen->FaceViewer(state->main->get_transform()->get_position());
+            ComposeMonitor(*state);
+            state->monitor->FaceViewer(head);
         });
     }
 
     void UpdateCameraPreview(CameraConfig const& camera) {
-        Guard("Updating the BeatCam camera preview", [&] {
-            if (!menuPreview || !menuPreview->state->selected) return;
+        Guard("Updating the BeatCam monitor", [&] {
+            if (!menuPreview || !menuPreview->state->monitor) return;
             auto& state = *menuPreview->state;
-            auto& view = *state.selected;
-            auto const rect = SelectedRect(LoadConfig(), camera);
-            bool const resized = rect.width != view.layer.width || rect.height != view.layer.height;
-            if (resized) {
-                auto previous = view.texture;
+            auto view = FindView(state.monitorViews, camera.name);
+            if (!view) return;
+            auto const [width, height] = MonitorSize(state.monitorConfig);
+            auto const rect = TextureRect(camera, width, height);
+            RenderTexture* previous = nullptr;
+            if (rect.width != view->layer.width || rect.height != view->layer.height) {
+                previous = view->texture.ptr();
                 auto [texture, layer] = CreateTexture(rect, false, true);
-                view.texture = texture;
-                view.layer = layer;
-                Object::Destroy(previous.ptr());
+                view->texture = texture;
+                view->layer = layer;
+            } else {
+                // Only moved: the texture stays and is drawn somewhere else.
+                view->layer.x = rect.x;
+                view->layer.y = rect.y;
             }
-            view.config = camera;
-            view.fov = camera.fov;
-            ConfigureCamera(view.camera.ptr(), camera, state.main.ptr(), view.texture.ptr());
-            if (resized) {
-                RenderNow(state.output, view);
-                if (!state.showingOutput) ShowSelected(state);
-            }
-            if (state.gizmo) state.gizmo->SetPose(ConfiguredPose(camera));
+            view->config = camera;
+            view->fov = camera.fov;
+            ConfigureCamera(view->camera.ptr(), camera, state.main.ptr(), view->texture.ptr());
+            if (previous) RenderNow(state.output, *view);
+            ComposeMonitor(state);
+            if (previous) Object::Destroy(previous);  // after the monitor stopped showing it
+            if (state.gizmo && camera.name == state.selected) state.gizmo->SetPose(ConfiguredPose(camera));
         });
+    }
+
+    void SelectPreviewCamera(std::string const& name) {
+        Guard("Highlighting the selected camera", [&] {
+            if (!menuPreview || !menuPreview->state->monitor) return;
+            menuPreview->state->selected = name;
+            ComposeMonitor(*menuPreview->state);
+        });
+    }
+
+    bool MoveMenuOutputCamera(CameraConfig const& camera) {
+        bool moved = false;
+        Guard("Moving a BeatCam menu camera", [&] {
+            auto view = menuPreview ? FindView(menuPreview->state->output.views, camera.name) : nullptr;
+            if (!view) {
+                moved = true;  // not in the menu output
+                return;
+            }
+            auto& output = menuPreview->state->output;
+            auto const rect = TextureRect(camera, output.config.width, output.config.height);
+            if (rect.width != view->layer.width || rect.height != view->layer.height) return;
+            view->layer.x = rect.x;
+            view->layer.y = rect.y;
+            view->config.viewRect = camera.viewRect;
+            view->config.layer = camera.layer;
+            ShowMenuCapture(output);
+            if (output.outputPreview) output.outputPreview = ShowOutput(output, false);
+            moved = true;
+        });
+        return moved;
     }
 
     void SetMenuCameraGizmo(std::function<void(Pose)> onRelease) {
         Guard("Updating the BeatCam camera handle", [&] {
-            if (!menuPreview || !menuPreview->state->selected) return;
+            if (!menuPreview || !menuPreview->state->monitor) return;
             auto& state = *menuPreview->state;
             state.gizmo.reset();
             state.onRelease = std::move(onRelease);
-            if (state.onRelease) state.gizmo = std::make_unique<WorldCamGizmo>(ConfiguredPose(state.selected->config));
+            auto view = FindView(state.monitorViews, state.selected);
+            if (state.onRelease && view) state.gizmo = std::make_unique<WorldCamGizmo>(ConfiguredPose(view->config));
         });
     }
 
     void CloseCameraPreview() {
-        Guard("Closing the BeatCam camera preview", [&] {
-            if (menuPreview) ClearSelected(*menuPreview->state);
+        Guard("Closing the BeatCam monitor", [&] {
+            if (menuPreview) ClearMonitor(*menuPreview->state);
             DropMenuRigIfIdle();
         });
     }
@@ -822,16 +836,15 @@ namespace BeatCam {
                 Object::Destroy(get_gameObject());
                 return;
             }
-            if (state->selected && (!state->previewParent || !state->previewParent->get_gameObject()->get_activeInHierarchy()))
-                ClearSelected(*state);
-            if (state->gizmo && state->selected) {
+            if (state->monitor && (!state->previewParent || !state->previewParent->get_gameObject()->get_activeInHierarchy()))
+                ClearMonitor(*state);
+            if (state->gizmo) {
                 auto const change = state->gizmo->Update();
                 if (change != WorldCamGizmo::Change::Idle) {
                     auto const pose = state->gizmo->Pose();
-                    SetViewPose(*state->selected, pose);
-                    for (auto* views : {&state->output.views, &state->allViews})
+                    for (auto* views : {&state->output.views, &state->monitorViews})
                         for (auto& view : *views)
-                            if (view.config.name == state->selected->config.name) SetViewPose(view, pose);
+                            if (view.config.name == state->selected) SetViewPose(view, pose);
                     if (change == WorldCamGizmo::Change::Released && state->onRelease) {
                         auto callback = state->onRelease;
                         callback(pose);
@@ -839,7 +852,7 @@ namespace BeatCam {
                 }
             }
             auto& output = state->output;
-            if (!output.outputPreview && output.views.empty() && !state->selected) {
+            if (!output.outputPreview && output.views.empty() && !state->monitor) {
                 DropMenuRigIfIdle();
                 return;
             }
@@ -855,13 +868,9 @@ namespace BeatCam {
             };
             for (auto& view : output.views) render(view);
             ShowMenuCapture(output);
-            if (state->selected) {
-                state->selectedScreen->FaceViewer(state->main->get_transform()->get_position());
-                if (state->showingOutput) {
-                    for (auto& view : state->allViews) render(view);
-                } else {
-                    render(*state->selected);
-                }
+            if (state->monitor) {
+                state->monitor->FaceViewer(state->main->get_transform()->get_position());
+                for (auto& view : state->monitorViews) render(view);
             }
         });
     }
@@ -869,7 +878,7 @@ namespace BeatCam {
     void MenuPreviewRunner::OnDestroy() {
         if (!state) return;
         Guard("Destroying the BeatCam menu previews", [&] {
-            ClearSelected(*state);
+            ClearMonitor(*state);
             ClearMenuOutput(state->output);
         });
         delete state;

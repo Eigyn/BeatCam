@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+#include "Canvas.hpp"
+
 // Plain C++ (no il2cpp): compiled into the mod and into the on-device tests.
 namespace BeatCam {
     // Ported from Camera2 Configuration/CameraSettings.cs (MIT). Field names and defaults
@@ -44,9 +46,7 @@ namespace BeatCam {
             bool sabers = true;
         } visible;
 
-        struct {
-            float x = 0, y = 0, width = 1, height = 1;
-        } viewRect;
+        CanvasLayout::Area viewRect;  // as saved; CanvasLayout::Fit before use
 
         struct {
             float position = 10.0f;

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 
+#include "Canvas.hpp"
 #include "JsonFile.hpp"
 #include "logging.hpp"
 
@@ -47,6 +48,7 @@ namespace BeatCam {
         set("microphoneVolume", c.microphoneVolume);
         set("preview", int(c.preview));
         set("portraitCapture", c.portraitCapture);
+        set("showPortrait", c.showPortrait);
         set("width", c.width);
         set("height", c.height);
         set("fps", c.fps);
@@ -104,15 +106,16 @@ namespace BeatCam {
         ReadNumber(doc, "preview", preview, 0, int(PreviewVisibility::MenusAndSongs));
         c.preview = PreviewVisibility(preview);
         ReadBool(doc, "portraitCapture", c.portraitCapture);
-        ReadNumber(doc, "width", c.width, 320, 2560);
+        ReadBool(doc, "showPortrait", c.showPortrait);
         ReadNumber(doc, "height", c.height, 240, 1440);
         ReadNumber(doc, "fps", c.fps, 1, 72);
         ReadNumber(doc, "bitrate", c.bitrate, 1'000'000, 40'000'000);
         if (doc.HasMember("outputDir") && doc["outputDir"].IsString()) c.outputDir = doc["outputDir"].GetString();
 
-        // Keep existing alignment for custom sizes. The encoder handles standard 1080p.
-        c.width &= ~15;
-        if (c.height != 1080) c.height &= ~15;
+        // The canvas is always one of the presets; an older size becomes the closest one.
+        auto const& canvas = CanvasLayout::Nearest(c.height);
+        c.width = canvas.width;
+        c.height = canvas.height;
         return c;
     }
 }

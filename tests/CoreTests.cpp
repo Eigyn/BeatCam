@@ -225,8 +225,35 @@ static void CullingMaskTests() {
     Check(!(m & Bit(Layer::UI)) && !(m & Bit(0)), "UI and everything else off");
 }
 
+static void CanvasTests() {
+    using namespace CanvasLayout;
+    Check(Nearest(720).height == 720 && Nearest(480).height == 720 && Nearest(1440).height == 1440, "presets by height");
+    Check(Nearest(900).height == 720 && Nearest(1260).height == 1080 && Nearest(1300).height == 1440, "closest preset, lower on a tie");
+
+    Area const legacy = Fit({1.5f, -0.5f, 1.8f, 0.4f});
+    Check(Near(legacy.width, 1) && Near(legacy.x, 0) && Near(legacy.y, 0) && Near(legacy.height, 0.4f), "oversized legacy area fits, then shifts in");
+    Area const corner = Fit({0.9f, 0.9f, 0.3f, 0.3f});
+    Check(Near(corner.x, 0.7f) && Near(corner.y, 0.7f) && Near(corner.width, 0.3f), "area past the corner shifts in at its size");
+
+    Area const full{};
+    Check(Near(Move(full, 0.2f, 0.1f).x, 0) && Near(Move(full, 0.2f, 0.1f).width, 1), "a full-frame camera cannot move");
+    Area const small{0.5f, 0.5f, 0.3f, 0.3f};
+    Area const moved = Move(small, 0.9f, -0.2f);
+    Check(Near(moved.x, 0.7f) && Near(moved.y, 0) && Near(moved.width, 0.3f), "moving stops at the edge without resizing");
+    Area const grown = Resize(small, 0.8f, 0.01f);
+    Check(Near(grown.x, 0.5f) && Near(grown.width, 0.5f) && Near(grown.height, kMinSize), "resizing stops at the edge, corner held");
+
+    auto const flush = ToPixels({0.7f, 0.7f, 0.3f, 0.3f}, 1920, 1080);
+    Check(flush.x + flush.width == 1920 && flush.y + flush.height == 1080, "flush against the corner, no pixel spills");
+    auto const a = ToPixels({0.1f, 0.2f, 0.333f, 0.5f}, 1280, 720), b = ToPixels({0.4f, 0.3f, 0.333f, 0.5f}, 1280, 720);
+    Check(a.width == b.width && a.height == b.height, "moving keeps the pixel size");
+    auto const odd = ToPixels({0.6667f, 0, 0.3333f, 1}, 1280, 720);
+    Check(odd.x + odd.width <= 1280 && odd.width == 427, "rounding never spills past the edge");
+}
+
 int main() {
     MediaClockTests();
+    CanvasTests();
     CameraConfigTests();
     CameraEditTests();
     SceneTests();
