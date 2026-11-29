@@ -507,7 +507,7 @@ namespace BeatCam::Settings {
             config = edited;
             Recording::SetVolumes(config.gameVolume / 100.0f, config.microphoneVolume / 100.0f);  // a running recording follows
             if (sync) SyncMenuOutput(config, setup);
-            Report(saved ? "Recording saved: the video size or frame rate changed." : "");
+            Report(saved ? "Recording stopped, as the video size or frame rate changed; it is being saved." : "");
             rebuild = refresh || saved;
         }
 
@@ -830,7 +830,8 @@ namespace BeatCam::Settings {
                     toggle("Orthographic", "Flat view without perspective: far objects don't get smaller.",
                            camera->orthographic, [](auto& c, auto v) { c.orthographic = v; });
                     number("Near clip (m)", "Anything closer than this is not drawn. 0 or less uses the game's own value.",
-                           camera->nearZ, .05f, -1, 20, [](auto& c, auto v) { c.nearZ = v; });
+                           camera->nearZ, .05f, -1, std::max(.05f, std::min(20.0f, camera->farZ - .05f)),  // stays before the far clip
+                           [](auto& c, auto v) { c.nearZ = v; });
                     static constexpr float distances[]{100, 250, 500, 5000};
                     std::vector<std::string> farNames{"100", "250", "500", "5000"};
                     size_t const far = size_t(std::ranges::find(distances, camera->farZ) - std::begin(distances));

@@ -112,6 +112,7 @@ namespace BeatCam {
             time = f.transitionEndTime = time + f.duration;
             time = f.endTime = time + f.holdTime;
         }
+        if (!std::isfinite(time)) return std::nullopt;  // finite times can still add up past a float
         s.duration = time;
         return s;
     }

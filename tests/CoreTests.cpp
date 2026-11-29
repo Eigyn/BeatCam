@@ -172,6 +172,8 @@ static void MovementTests() {
     Check(bad && Near(bad->frames[0].position[0], 0) && Near(bad->frames[0].position[1], 0) && Near(bad->frames[0].position[2], 0) &&
               Near(bad->duration, 0),
           "NaN and infinity in a script read as missing");
+    Check(!ParseMovementScript(R"({"frames": [{"duration": 3e38}, {"duration": 3e38}]})").has_value(),
+          "a script whose times add up past a float is rejected");
     if (cp) Check(Near(cp->frames[0].fov, 70) && cp->frames[1].eased && Near(cp->duration, 3), "CameraPlus fields");
     Check(!ParseMovementScript(R"({"frames": []})").has_value(), "script without frames rejected");
 

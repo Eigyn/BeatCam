@@ -7,7 +7,9 @@ Set-Location "$PSScriptRoot/.."
 $ErrorActionPreference = 'Stop'
 
 $manifest = Get-Content mod.json -Raw | ConvertFrom-Json
-if ($null -eq $manifest) { throw "mod.json is empty; not touching BeatCam.qmod" }
+if ($manifest -isnot [System.Management.Automation.PSCustomObject] -or -not $manifest.id) {
+    throw "mod.json is not a mod manifest; not touching BeatCam.qmod"
+}
 foreach ($dependency in $manifest.dependencies) {
     if ($dependency.version.StartsWith('=')) {
         $dependency.version = '^' + $dependency.version.Substring(1)

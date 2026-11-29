@@ -681,6 +681,11 @@ namespace BeatCam {
     bool StartManualRecording() {
         if (manualRecording) return true;
         Guard("Starting a recording", [] {
+            // Nothing would feed it (also on app resume, after the last camera was deleted).
+            if (LoadCameraSetup().cameras.empty()) {
+                WARNING("Not recording: there are no cameras");
+                return;
+            }
             auto const config = LoadConfig();
             manualRecording = StartRecording(config);
             if (!manualRecording) return;

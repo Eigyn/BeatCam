@@ -1,6 +1,7 @@
 #include "CameraStore.hpp"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 #include <string_view>
 #include <tuple>
@@ -50,10 +51,15 @@ namespace BeatCam {
             return false;
         }
 
-        bool ParsesAsObject(std::string const& text) {
+        // A Scenes.json the scene toggles can edit: an object whose scene groups, where present, are objects.
+        bool UsableScenesJson(std::string const& text) {
             rapidjson::Document doc;
             doc.Parse(text.data(), text.size());
-            return !doc.HasParseError() && doc.IsObject();
+            if (doc.HasParseError() || !doc.IsObject()) return false;
+            return std::ranges::all_of(std::array{"scenes", "customScenes"}, [&](char const* key) {
+                auto it = doc.FindMember(key);
+                return it == doc.MemberEnd() || it->value.IsObject();
+            });
         }
 
         bool CameraReference(rapidjson::Value const& value, std::string const& name) {
@@ -144,9 +150,10 @@ namespace BeatCam {
         std::ranges::sort(setup.cameras, {}, &CameraConfig::name);
 
         auto scenes = JsonFile::Read(scenesPath);
-        if (scenes && !ParsesAsObject(*scenes)) {
-            // One that doesn't parse would use every camera, and the scene toggles can't edit it, so
-            // keep it for inspection (as BeatCam.json does) and start over from the defaults.
+        if (scenes && !UsableScenesJson(*scenes)) {
+            // One that doesn't parse or has the wrong shape would use every camera, and the scene
+            // toggles can't edit it, so keep it for inspection (as BeatCam.json does) and start over
+            // from the defaults.
             auto backup = scenesPath;
             backup += ".corrupted";
             for (int i = 1; Exists(backup) && i < 100; ++i) {
@@ -156,9 +163,9 @@ namespace BeatCam {
             ec.clear();
             fs::rename(scenesPath, backup, ec);
             if (ec) {
-                ERROR("Scenes.json did not parse and could not be moved: {}", ec.message());
+                ERROR("Scenes.json was unusable and could not be moved: {}", ec.message());
             } else {
-                ERROR("Scenes.json did not parse; saved the original to {} and wrote the defaults", backup.string());
+                ERROR("Scenes.json was unusable; saved the original to {} and wrote the defaults", backup.string());
                 scenes.reset();
             }
         }
