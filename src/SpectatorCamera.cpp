@@ -47,6 +47,7 @@
 #include "UnityEngine/Vector3.hpp"
 #include "System/IntPtr.hpp"
 #include "WorldCamGizmo.hpp"
+#include "FramePacer.hpp"
 #include "XrCapture.hpp"
 #include "beatsaber-hook/shared/utils/typedefs-wrappers.hpp"
 #include "logging.hpp"
@@ -96,32 +97,6 @@ namespace BeatCam {
         void Release() {
             if (camera) Object::Destroy(camera->get_gameObject());
             if (texture) Object::Destroy(texture.ptr());
-        }
-    };
-
-    // When the cameras draw. On a headset whose refresh rate is a multiple of the frame rate, every
-    // Nth headset frame, so frames are evenly spaced (a timer slips a frame now and then on timing
-    // jitter); otherwise by time.
-    struct FramePacer {
-        float accumulator = 0, sinceDraw = 0;
-        int frames = 0;
-
-        // The time since the last draw when this frame draws, or a negative value.
-        float Step(int fps, float dt) {
-            sinceDraw += dt;
-            int const hz = int(std::lround(XrCapture::RefreshRate()));
-            if (hz > 0 && fps > 0 && hz % fps == 0) {
-                if (++frames < hz / fps) return -1;
-                frames = 0;
-            } else {
-                float const interval = 1.0f / float(fps);
-                accumulator += dt;
-                if (accumulator < interval) return -1;
-                accumulator = std::fmod(accumulator, interval);
-            }
-            float const step = sinceDraw;
-            sinceDraw = 0;
-            return step;
         }
     };
 
@@ -278,9 +253,14 @@ namespace BeatCam {
                 EndManualRecording(false);  // the encoder stopped (error or full storage)
                 return;
             }
-            // Cameras laid out for another output would land in the wrong place in this video.
+            // Cameras laid out for another output (BeatCam.json edited between songs) would land in
+            // the wrong place in this video, so it ends here rather than freeze.
             auto const frame = RecordingFrame(config);
-            if (manualRecording->Width() != frame.width || manualRecording->Height() != frame.height) return;
+            if (manualRecording->Width() != frame.width || manualRecording->Height() != frame.height) {
+                WARNING("The video size changed to {}x{}; saving the recording", frame.width, frame.height);
+                EndManualRecording(false);
+                return;
+            }
             RenderBridge::QueueFrame(manualRecording, InFrame(layers, frame), manualRecording->VideoFramePtsNs());
         }
 
@@ -350,9 +330,10 @@ namespace BeatCam {
 
         // A portrait recorder shows the canvas's middle 9:16 at full height (see XrCapture): the x
         // positions of its edges as fractions of a width x height canvas, when the lines are on.
-        std::vector<float> PortraitGuides(Config const& config, int width, int height) {
+        std::vector<float> PortraitGuides(Config const& config) {
             if (!config.portrait) return {};
-            float const half = std::min(1.0f, height * 9.0f / 16 / width) / 2;
+            // Exactly what BeatCam's portrait videos keep; the headset's recorder is within 3 px of it.
+            float const half = float(CanvasLayout::PortraitWidth(config.width, config.height)) / float(config.width) / 2;
             return {.5f - half, .5f + half};
         }
 
@@ -387,17 +368,23 @@ namespace BeatCam {
             cam->set_fieldOfView(c.fov);
             cam->set_orthographic(c.orthographic);
             cam->set_orthographicSize(c.fov * 0.0333f);  // Camera2's FOV-to-size factor
-            cam->set_farClipPlane(c.farZ);
-            cam->set_nearClipPlane(c.nearZ > 0 ? c.nearZ : main->get_nearClipPlane());
+            // Unity draws nothing with the near plane at or past the far one (a 20 m near clip on the
+            // Side style's 10 m far clip, or an edited file).
+            float const far = std::max(c.farZ, .02f);
+            cam->set_farClipPlane(far);
+            cam->set_nearClipPlane(std::clamp(c.nearZ > 0 ? c.nearZ : main->get_nearClipPlane(), .01f, far - .01f));
             cam->set_depth(float(c.layer));
             cam->set_cullingMask(BuildCullingMask(main->get_cullingMask(), c));
         }
 
-        // Views in drawing order, low layers first; the list itself keeps its order (views don't move).
+        // Views in drawing order, low layers first and equal layers by name, as CamerasFor orders a
+        // scene; the list itself keeps its order (views don't move).
         std::vector<View const*> ByLayer(std::vector<View> const& views) {
             std::vector<View const*> order;
             for (auto const& v : views) order.push_back(&v);
-            std::ranges::stable_sort(order, {}, [](View const* v) { return v->config.layer; });
+            std::ranges::sort(order, [](View const* a, View const* b) {
+                return std::tie(a->config.layer, a->config.name) < std::tie(b->config.layer, b->config.name);
+            });
             return order;
         }
 
@@ -409,7 +396,7 @@ namespace BeatCam {
                                  Quaternion::Euler(0, inSong ? 25 : 30, 0), width, width / aspect);
             std::vector<PreviewLayer> layers;
             for (auto v : ByLayer(s.views)) layers.push_back({v->texture.ptr(), v->layer});
-            screen->SetLayers(layers, s.config.width, s.config.height, PortraitGuides(s.config, s.config.width, s.config.height));
+            screen->SetLayers(layers, s.config.width, s.config.height, PortraitGuides(s.config));
             return screen;
         }
 
@@ -479,7 +466,8 @@ namespace BeatCam {
 
         // Camera2's transformer chain: smooth follow, position offset, 360 follow, movement
         // script, each applied on top of the previous result.
-        // holdScripts: the song is paused, so movement scripts stay where they are.
+        // holdScripts: the song is paused, so movement scripts stay where they are (except CameraPlus
+        // scripts made to keep moving in the pause menu).
         void UpdateView(SpectatorState& s, View& v, float dt, float songTime, bool holdScripts = false) {
             auto const& c = v.config;
             Vector3 pos(0, 0, 0);
@@ -507,7 +495,7 @@ namespace BeatCam {
             }
 
             if (scripted) {
-                UpdateMovementScript(v, holdScripts ? 0 : dt, songTime);
+                UpdateMovementScript(v, holdScripts && !v.script->activeInPause ? 0 : dt, songTime);
                 apply(v.scriptPos, v.scriptRot, false);
             }
 
@@ -581,7 +569,7 @@ namespace BeatCam {
             std::vector<PreviewLayer> layers;
             for (auto view : ByLayer(state.monitorViews))
                 layers.push_back({view->texture.ptr(), view->layer, view->config.name, view->config.name == state.selected});
-            state.monitor->SetLayers(layers, width, height, PortraitGuides(state.monitorConfig, width, height));
+            state.monitor->SetLayers(layers, width, height, PortraitGuides(state.monitorConfig));
         }
 
         void ClearMonitor(MenuPreviewState& state) {
@@ -902,7 +890,7 @@ namespace BeatCam {
             }
             // A preview screen alone gets by with 30 fps; recordings and streams get the output rate.
             float const step = state->pacer.Step(kReplaceCapture ? output.config.fps : std::min(output.config.fps, 30),
-                                                 Time::get_unscaledDeltaTime());
+                                                 Time::get_unscaledDeltaTime(), XrCapture::RefreshRate());
             if (step < 0) return;
             auto render = [&](View& view) {
                 UpdateView(output, view, step, 0);
@@ -1088,7 +1076,7 @@ namespace BeatCam {
                 if (found.size() > 0) s.spawnRotation = found[0];
             }
 
-            float const step = s.pacer.Step(s.config.fps, dt);
+            float const step = s.pacer.Step(s.config.fps, dt, XrCapture::RefreshRate());
             if (step < 0) return;
             float const songTime = song ? song->_songTime : 0;
             auto const t0 = std::chrono::steady_clock::now();
@@ -1126,6 +1114,8 @@ namespace BeatCam {
     }
 
     void SpectatorCamera::OnDestroy() {
+        // Menus draw their picture when their sound plays, so a running recording stops holding it back.
+        Recording::SetGameAudioDelay(0);
         if (!state) return;
         Guard("Destroying the spectator cameras", [&] {
             EndRecording(false);

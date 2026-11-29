@@ -1,10 +1,12 @@
 // Plain C++ logic tests. Built for Android and run on the Quest: scripts/test.ps1
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
 
 #include "CameraConfig.hpp"
 #include "CullingMask.hpp"
+#include "FramePacer.hpp"
 #include "JsonFile.hpp"
 #include "MediaClock.hpp"
 #include "MovementScript.hpp"
@@ -165,7 +167,11 @@ static void MovementTests() {
         {"StartPos": {"x": "0", "y": "1", "z": "0", "FOV": "70"}, "StartRot": {"x": 0, "y": 0, "z": 0},
          "EndPos": {"x": 1, "y": 1, "z": 0}, "EndRot": {"x": 0, "y": 45, "z": 0}, "Duration": 2, "Delay": 1, "EaseTransition": "true"}
     ]})");
-    Check(cp && cp->frames.size() == 2 && !cp->syncToSong, "CameraPlus script converts to two frames");
+    Check(cp && cp->frames.size() == 2 && !cp->syncToSong && cp->activeInPause, "CameraPlus script converts to two frames");
+    auto bad = ParseMovementScript(R"({"Movements": [{"StartPos": {"x": "NaN", "y": "inf", "z": 1e39}, "EndPos": {"x": 1}, "Duration": "nan"}]})");
+    Check(bad && Near(bad->frames[0].position[0], 0) && Near(bad->frames[0].position[1], 0) && Near(bad->frames[0].position[2], 0) &&
+              Near(bad->duration, 0),
+          "NaN and infinity in a script read as missing");
     if (cp) Check(Near(cp->frames[0].fov, 70) && cp->frames[1].eased && Near(cp->duration, 3), "CameraPlus fields");
     Check(!ParseMovementScript(R"({"frames": []})").has_value(), "script without frames rejected");
 
@@ -253,8 +259,29 @@ static void CanvasTests() {
           "portrait videos are the middle 9:16 in encoder-friendly widths");
 }
 
+// Which of `frames` headset frames draw, with each frame's time jittered by ±2%.
+static std::string Draws(int fps, float hz, float gameRate, int frames) {
+    FramePacer pacer;
+    std::string pattern;
+    for (int i = 0; i < frames; ++i) pattern += pacer.Step(fps, (1 / gameRate) * (i % 2 ? 1.02f : .98f), hz) >= 0 ? 'x' : '.';
+    return pattern;
+}
+
+static void FramePacerTests() {
+    Check(Draws(60, 120, 120, 12) == ".x.x.x.x.x.x", "60 FPS at 120 Hz draws every 2nd frame, jitter or not");
+    Check(Draws(30, 90, 90, 12) == "..x..x..x..x", "30 FPS at 90 Hz draws every 3rd frame");
+    std::string const behind = Draws(60, 120, 90, 90);
+    Check(std::ranges::count(behind, 'x') >= 58, "a game behind the refresh rate still gets about 60 draws a second");
+    std::string const uneven = Draws(60, 90, 90, 90);
+    Check(std::ranges::count(uneven, 'x') >= 59 && std::ranges::count(uneven, 'x') <= 61, "60 FPS at 90 Hz draws 60 a second");
+    FramePacer stalled;
+    Check(stalled.Step(30, 1.0f, 90) >= 0, "the frame after a stall draws");
+    Check(stalled.Step(30, 1 / 90.0f, 90) < 0 && stalled.Step(30, 1 / 90.0f, 90) < 0, "then the usual pace, no burst");
+}
+
 int main() {
     MediaClockTests();
+    FramePacerTests();
     CanvasTests();
     CameraConfigTests();
     CameraEditTests();

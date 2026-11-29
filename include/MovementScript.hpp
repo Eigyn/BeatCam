@@ -22,6 +22,8 @@ namespace BeatCam {
 
     struct MovementScript {
         bool syncToSong = false;
+        // CameraPlus's ActiveInPauseMenu: keeps moving while the game is paused.
+        bool activeInPause = false;
         bool loop = true;
         std::vector<MovementFrame> frames;
         float duration = 0;

@@ -376,8 +376,16 @@ namespace BeatCam::Settings {
 
         void Reload(bool syncOutput) {
             config = LoadConfig();
+            auto names = [](CameraSetup const& s) {
+                std::vector<std::string> out;
+                for (auto const& camera : s.cameras) out.push_back(camera.name);
+                return out;
+            };
+            auto const before = names(setup);
             setup = LoadCameraSetup();
             scripts = LoadMovementScripts();
+            // Camera files added or removed outside the menu: the list's rows would pick by old positions.
+            if (names(setup) != before) rebuildList = rebuildPreview = true;
             if (!CurrentCamera()) {
                 selected = setup.cameras.empty() ? "" : setup.cameras.front().name;
                 rebuildList = rebuildPreview = true;
@@ -716,7 +724,10 @@ namespace BeatCam::Settings {
             for (int step : {-1, 1}) {
                 auto button = Button(root, step < 0 ? "-" : "+", step < 0 ? .69f : .89f, .06f, step < 0 ? .79f : .99f, .20f, [this, step] {
                     if (auto camera = CurrentCamera())
-                        ChangeCamera([layer = std::clamp(camera->layer + step, -1000, 1000)](CameraConfig& c) { c.layer = layer; }, true);
+                        // Clamped first: a file can hold INT_MAX, where adding would overflow.
+                        ChangeCamera([layer = std::clamp(std::clamp(camera->layer, -1000, 1000) + step, -1000, 1000)](CameraConfig& c) {
+                            c.layer = layer;
+                        }, true);
                     ShowLayer();
                 });
                 button->set_interactable(hasCamera);
@@ -1078,10 +1089,18 @@ namespace BeatCam::Settings {
         void RecordingPage(GameObject* rows) {
             // On every Recording sub tab. "PlayButton" is the game's blue action button.
             bool const recording = ManualRecordingActive();
-            auto record = BSML::Lite::CreateUIButton(rows, recording ? "Stop Recording" : "Start Recording", "PlayButton", [this] {
-                if (ManualRecordingActive()) {
-                    StopManualRecording();
-                    Report("Recording saved.");
+            // The button does what its label says: one that reads Stop never starts a recording that
+            // ended on its own (an encoder error) since the page was built.
+            auto record = BSML::Lite::CreateUIButton(rows, recording ? "Stop Recording" : "Start Recording", "PlayButton", [this, recording] {
+                if (recording) {
+                    if (ManualRecordingActive()) {
+                        StopManualRecording();
+                        Report("Recording stopped; the video is being saved.");
+                    } else {
+                        Report("The recording had already stopped. See BeatCam.log.");
+                    }
+                } else if (CamerasFor(setup, {SceneType::Menu}).empty()) {
+                    Report("No camera is in the Menu scene, so there is nothing to record.");
                 } else {
                     Report(StartManualRecording() ? "Recording. It keeps going through songs and menus until you stop it here."
                                                   : "The recording could not start.");

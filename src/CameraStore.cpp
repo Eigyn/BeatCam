@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <string_view>
+#include <tuple>
 
 #include "Config.hpp"
 #include "JsonFile.hpp"
@@ -47,6 +48,12 @@ namespace BeatCam {
             if (!doc.HasParseError() && doc.IsObject()) return true;
             ERROR("Could not edit {}: expected a JSON object", path.string());
             return false;
+        }
+
+        bool ParsesAsObject(std::string const& text) {
+            rapidjson::Document doc;
+            doc.Parse(text.data(), text.size());
+            return !doc.HasParseError() && doc.IsObject();
         }
 
         bool CameraReference(rapidjson::Value const& value, std::string const& name) {
@@ -137,6 +144,24 @@ namespace BeatCam {
         std::ranges::sort(setup.cameras, {}, &CameraConfig::name);
 
         auto scenes = JsonFile::Read(scenesPath);
+        if (scenes && !ParsesAsObject(*scenes)) {
+            // One that doesn't parse would use every camera, and the scene toggles can't edit it, so
+            // keep it for inspection (as BeatCam.json does) and start over from the defaults.
+            auto backup = scenesPath;
+            backup += ".corrupted";
+            for (int i = 1; Exists(backup) && i < 100; ++i) {
+                backup = scenesPath;
+                backup += ".corrupted." + std::to_string(i);
+            }
+            ec.clear();
+            fs::rename(scenesPath, backup, ec);
+            if (ec) {
+                ERROR("Scenes.json did not parse and could not be moved: {}", ec.message());
+            } else {
+                ERROR("Scenes.json did not parse; saved the original to {} and wrote the defaults", backup.string());
+                scenes.reset();
+            }
+        }
         if (!scenes && !Exists(scenesPath)) {
             scenes = DefaultScenesJson();
             JsonFile::Write(scenesPath, *scenes);
@@ -297,7 +322,8 @@ namespace BeatCam {
         auto active = setup.scenes.customScenes.find(selectedCustomScene);
         auto cameras = active == setup.scenes.customScenes.end() ? std::vector<CameraConfig>{} : select(active->second);
         if (cameras.empty()) cameras = select(ResolveCameras(setup.scenes, candidates, names));
-        std::ranges::stable_sort(cameras, {}, &CameraConfig::layer);
+        // Equal layers draw in name order, as the settings preview stacks them.
+        std::ranges::sort(cameras, [](auto const& a, auto const& b) { return std::tie(a.layer, a.name) < std::tie(b.layer, b.name); });
         return cameras;
     }
 }

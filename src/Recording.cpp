@@ -140,9 +140,10 @@ namespace BeatCam {
             r->microphone = Microphone::Capture::Open(s.sampleRate, [raw](float const* samples, int frames) { raw->PushMicrophone(samples, frames); });
         }
 
-        std::thread([r] { r->Run(); }).detach();
+        // Logged first: the worker may clear audio or microphone as soon as it runs.
         INFO("Recording {}x{}@{} {} kbps, game audio {}, microphone {}, to {}", s.width, s.height, s.fps, s.bitrate / 1000,
              r->audio && s.gameAudio ? "on" : "off", r->microphone ? "on" : "off", s.path);
+        std::thread([r] { r->Run(); }).detach();
         return r;
     }
 
@@ -186,8 +187,14 @@ namespace BeatCam {
     }
 
     void Recording::PushAudio(float const* samples, int frames, int channels) {
-        // Audio from before the first video frame is dropped, so both tracks start together.
-        if (!acceptAudio || paused || !clockStarted || frames <= 0 || channels <= 0) return;
+        // Audio from before the first video frame or from a pause is dropped, so both tracks start
+        // together and the pause leaves no gap. The microphone keeps capturing meanwhile; what it
+        // heard then isn't part of the video either.
+        if (!acceptAudio || paused || !clockStarted || frames <= 0 || channels <= 0) {
+            std::lock_guard micLock(microphoneMutex);
+            microphoneQueue.clear();
+            return;
+        }
         int64_t const nowUs = ElapsedNs() / 1000;
         if (!audioSeen) {
             audioStartUs = nowUs;
@@ -272,8 +279,9 @@ namespace BeatCam {
             if (audio) Drain(audio, audioTrack, 0);
 
             // Also when the video ends first: the muxer waits for audio, so a short recording that
-            // never got any would otherwise lose its video too.
-            if (audio && !audioSeen && (ElapsedNs() > kAudioWaitNs || videoTrack.done)) DropAudio("S4: no OnAudioFilterRead callbacks");
+            // never got any would otherwise lose its video too, and video would pile up in memory.
+            if (audio && (!audioSeen || !audioTrack.format) && (ElapsedNs() > kAudioWaitNs || videoTrack.done))
+                DropAudio(audioSeen ? "the AAC encoder never reported its format" : "S4: no OnAudioFilterRead callbacks");
             // The audio format can arrive before the first samples do (see TryStartMuxer).
             TryStartMuxer();
 

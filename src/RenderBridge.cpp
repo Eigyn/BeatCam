@@ -89,7 +89,12 @@ void main() {
             glDeleteShader(fs);
             GLint ok = 0;
             glGetProgramiv(gl.program, GL_LINK_STATUS, &ok);
-            if (!ok) ERROR("S2: program link failed");
+            if (!ok) {
+                ERROR("S2: program link failed");
+                // A kept handle would pass for a working program on the next draw.
+                glDeleteProgram(gl.program);
+                gl.program = 0;
+            }
             return ok;
         }
 

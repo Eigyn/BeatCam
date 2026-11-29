@@ -3,8 +3,11 @@
 # have newer compatible releases (custom-types 0.18.4, paper2_scotland2 4.8.0), and an exact pin makes
 # MBF refuse to install, so "=x.y.z" becomes "^x.y.z". Same as StandaloneStreamChat's loosen-deps.ps1.
 Set-Location "$PSScriptRoot/.."
+# Any error ends the script with a failure, so a broken or missing package is never reported as done.
+$ErrorActionPreference = 'Stop'
 
 $manifest = Get-Content mod.json -Raw | ConvertFrom-Json
+if ($null -eq $manifest) { throw "mod.json is empty; not touching BeatCam.qmod" }
 foreach ($dependency in $manifest.dependencies) {
     if ($dependency.version.StartsWith('=')) {
         $dependency.version = '^' + $dependency.version.Substring(1)

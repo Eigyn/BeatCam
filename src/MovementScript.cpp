@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 
 #include "beatsaber-hook/shared/rapidjson/include/rapidjson/document.h"
@@ -10,13 +11,16 @@ namespace BeatCam {
     namespace {
         using Value = rapidjson::Value;
 
+        // NaN and infinity (strings like "NaN", or numbers too big for a float) read as missing,
+        // so they never reach a camera's transform.
         float Num(Value const& obj, char const* key, float fallback = 0) {
             auto it = obj.FindMember(key);
             if (it == obj.MemberEnd()) return fallback;
-            if (it->value.IsNumber()) return it->value.GetFloat();
+            float value = fallback;
+            if (it->value.IsNumber()) value = it->value.GetFloat();
             // CameraPlus scripts often store numbers and bools as strings.
-            if (it->value.IsString()) return std::strtof(it->value.GetString(), nullptr);
-            return fallback;
+            else if (it->value.IsString()) value = std::strtof(it->value.GetString(), nullptr);
+            return std::isfinite(value) ? value : fallback;
         }
 
         bool Flag(Value const& obj, char const* key, bool fallback) {
@@ -57,7 +61,8 @@ namespace BeatCam {
 
         // Keys are lowercase here: Camera2 lowercases the whole CameraPlus file before reading it.
         void ParseCameraPlus(Value const& doc, MovementScript& s) {
-            s.syncToSong = !Flag(doc, "activeinpausemenu", false);
+            s.activeInPause = Flag(doc, "activeinpausemenu", false);
+            s.syncToSong = !s.activeInPause;
             auto moves = doc.FindMember("movements");
             if (moves == doc.MemberEnd() || !moves->value.IsArray()) return;
             for (auto& mv : moves->value.GetArray()) {

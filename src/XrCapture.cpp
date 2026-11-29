@@ -278,7 +278,9 @@ namespace BeatCam::XrCapture {
             }
             out.hasImage = true;
         }
-        if (!out.hasImage) return EndFrame(session, info);
+        // Nothing to add: no image yet, a frame without game layers (BeatCam's would show in the
+        // headset itself), or a held image from a session that has since ended.
+        if (!out.hasImage || info->layerCount == 0 || session != out.session) return EndFrame(session, info);
 
         // Cover the recorder's whole frame: an output wider than it loses its sides, a narrower one
         // its top and bottom, but the game's excluded view never shows around it.
