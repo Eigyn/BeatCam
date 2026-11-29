@@ -25,6 +25,7 @@
 #include "HMUI/TextSegmentedControlCell.hpp"
 #include "HMUI/ViewController.hpp"
 #include "SpectatorCamera.hpp"
+#include "XrCapture.hpp"
 #include "System/Action_2.hpp"
 #include "TMPro/TextAlignmentOptions.hpp"
 #include "TMPro/TextOverflowModes.hpp"
@@ -347,6 +348,7 @@ namespace BeatCam::Settings {
         // Seconds until the menu output catches up with camera edits, or below 0 for none. A slider
         // drag sends an edit per step, and rebuilding the output for each would stutter.
         float outputSync = -1;
+        bool refreshingDisplay = false;  // RefreshDisplay is setting the sliders
         SafePtrUnity<BSML::ModalView> modal;
         CameraSetup setup;
         Config config;
@@ -413,14 +415,27 @@ namespace BeatCam::Settings {
             if (flow) flow->SetTitle(camera ? "BeatCam - " + camera->name : "BeatCam", HMUI::ViewController::AnimationType::None);
         }
 
-        // The Display sliders show the selected camera's area as it is drawn, so one dragged past an
-        // edge snaps back to it. False when they aren't built.
+        // The Display sliders show the selected camera's area as it is drawn, so a size dragged past an
+        // edge snaps back to it. X and Y end where the camera meets the far edge, and are greyed out
+        // when the camera spans the canvas. False when they aren't built.
         bool RefreshDisplay() {
             auto camera = CurrentCamera();
             if (!camera || !std::ranges::all_of(displayControls, [](auto const& c) { return bool(c); })) return false;
             auto const a = CanvasLayout::Fit(camera->viewRect);
             float const values[]{a.x, a.y, a.width, a.height};
+            refreshingDisplay = true;  // moving a slider's end can report a value; it isn't an edit
+            for (int i = 0; i < 2; ++i) {
+                auto& setting = *displayControls[i];
+                float const room = 1 - values[i + 2];
+                bool const movable = room >= .005f;
+                setting.set_interactable(movable);
+                if (movable) {
+                    setting.slider->set_maxValue(room);
+                    setting.slider->set_numberOfSteps(int(std::lround(room / .01f)) + 1);
+                }
+            }
             for (int i = 0; i < 4; ++i) displayControls[i]->set_Value(values[i]);
+            refreshingDisplay = false;
             return true;
         }
 
@@ -860,8 +875,10 @@ namespace BeatCam::Settings {
                         {"Width", "Width of this camera's picture. 1 is the full canvas."},
                         {"Height", "Height of this camera's picture. 1 is the full canvas."}};
                     for (int i = 0; i < 4; ++i) {
-                        // 0 to 1 on every slider, so its 100 steps land on hundredths; Resize keeps the minimum size.
+                        // Steps land on hundredths: 0 to 1 for the size (Resize keeps the minimum), and
+                        // RefreshDisplay sets where X and Y end.
                         auto setting = BSML::Lite::CreateSliderSetting(rows, controls[i].label, .01f, 0, 0, 1, .5f, true, {0, 0}, [this, i](float v) {
+                            if (refreshingDisplay) return;
                             bool const size = i >= 2;
                             ChangeCamera([i, v, size](CameraConfig& c) {
                                 auto const a = CanvasLayout::Fit(c.viewRect);
@@ -1013,6 +1030,24 @@ namespace BeatCam::Settings {
                 ChangeOutput([size = CanvasLayout::kSizes[i]](Config& c) { c.width = size.width; c.height = size.height; }, true);
                 rebuildPreview = true;
             });
+            // YouTube and Twitch stop at 60.
+            constexpr std::array rates{30, 60};
+            std::vector<std::string> frameRates;
+            for (int rate : rates) frameRates.push_back(std::to_string(rate) + " FPS");
+            auto const rate = size_t(std::ranges::find(rates, config.fps) - rates.begin());
+            if (rate == rates.size()) frameRates.push_back(std::to_string(config.fps) + " FPS");
+            Choice(rows->get_transform(), "Frame rate",
+                   "How often the cameras draw, for BeatCam's videos and the headset's recorder and streams. 60 is smoother "
+                   "but costs more performance.",
+                   std::move(frameRates), rate, [this, rates](size_t i) {
+                if (i < rates.size()) ChangeOutput([fps = rates[i]](Config& c) { c.fps = fps; }, true);
+            });
+            // Frames are evenly spaced only when the headset draws a whole number of its frames per video frame.
+            if (int const hz = int(std::lround(XrCapture::RefreshRate())); hz > 0 && hz % config.fps != 0)
+                RowText(rows, std::format("Your headset runs at {} Hz, so {} FPS will be slightly uneven. {}", hz, config.fps,
+                                          config.fps == 60 ? "120 Hz makes 60 FPS smooth." : "90 or 120 Hz makes 30 FPS smooth."));
+            if (config.width >= 1920 && config.fps >= 60)
+                RowText(rows, "High resolution at 60 FPS or more may drop headset frames.");
             Hint(BSML::Lite::CreateToggle(rows, "Portrait", config.portrait, [this](bool value) {
                 ChangeOutput([=](Config& c) { c.portrait = value; }, true);
                 rebuildPreview = true;
@@ -1054,25 +1089,15 @@ namespace BeatCam::Settings {
             record->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_preferredHeight(8);
             Hint(record, recording ? "Finish and save the video."
                                    : "Record BeatCam's view from now on, in menus and songs, until you press Stop Recording.");
+            if (config.portrait) RowText(rows, "Portrait mode is on, will record in portrait.");
             switch (RecordingTab(subTab[int(Page::Recording)])) {
                 case RecordingTab::Video: {
                     Hint(BSML::Lite::CreateToggle(rows, "Record songs", config.enabled, [this](bool value) {
                         ChangeOutput([=](Config& c) { c.enabled = value; });
                     }), "Record a video of every song you play, saved to " + config.outputDir + ".");
-                    constexpr std::array rates{30, 60};
-                    std::vector<std::string> frameRates;
-                    for (int rate : rates) frameRates.push_back(std::to_string(rate) + " FPS");
-                    auto const rate = size_t(std::ranges::find(rates, config.fps) - rates.begin());
-                    if (rate == rates.size()) frameRates.push_back(std::to_string(config.fps) + " FPS");
-                    Choice(rows->get_transform(), "Frame rate", "Video frames per second. 60 is smoother but costs more performance.",
-                           std::move(frameRates), rate, [this, rates](size_t i) {
-                        if (i < rates.size()) ChangeOutput([fps = rates[i]](Config& c) { c.fps = fps; }, true);
-                    });
                     Hint(BSML::Lite::CreateIncrementSetting(rows, "Bitrate (Mbps)", 1, .5f, float(config.bitrate) / 1'000'000, 1, 40,
                         [this](float value) { ChangeOutput([=](Config& c) { c.bitrate = int(value * 1'000'000); }); }),
                          "Video quality. Higher looks better but makes bigger files.");
-                    if (config.width >= 1920 && config.fps >= 60)
-                        RowText(rows, "High resolution at 60 FPS or more may drop headset frames.");
                     break;
                 }
                 case RecordingTab::Audio: {

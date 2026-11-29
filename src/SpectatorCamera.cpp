@@ -99,6 +99,32 @@ namespace BeatCam {
         }
     };
 
+    // When the cameras draw. On a headset whose refresh rate is a multiple of the frame rate, every
+    // Nth headset frame, so frames are evenly spaced (a timer slips a frame now and then on timing
+    // jitter); otherwise by time.
+    struct FramePacer {
+        float accumulator = 0, sinceDraw = 0;
+        int frames = 0;
+
+        // The time since the last draw when this frame draws, or a negative value.
+        float Step(int fps, float dt) {
+            sinceDraw += dt;
+            int const hz = int(std::lround(XrCapture::RefreshRate()));
+            if (hz > 0 && fps > 0 && hz % fps == 0) {
+                if (++frames < hz / fps) return -1;
+                frames = 0;
+            } else {
+                float const interval = 1.0f / float(fps);
+                accumulator += dt;
+                if (accumulator < interval) return -1;
+                accumulator = std::fmod(accumulator, interval);
+            }
+            float const step = sinceDraw;
+            sinceDraw = 0;
+            return step;
+        }
+    };
+
     struct SpectatorState {
         Config config;
         CameraSetup setup;
@@ -109,8 +135,7 @@ namespace BeatCam {
         Vector3 roomCenter = Vector3(0, 0, 0);
         std::shared_ptr<Recording> recording;
         std::unique_ptr<PreviewScreen> outputPreview;
-        float accumulator = 0;
-        float sinceRender = 0;
+        FramePacer pacer;
         bool gamePaused = false;
         bool resumeAfterAppPause = false;
         // Frame-time stats, logged every 30 s.
@@ -132,7 +157,7 @@ namespace BeatCam {
         std::string selected;            // highlighted, and the one the handle moves
         std::unique_ptr<WorldCamGizmo> gizmo;
         std::function<void(Pose)> onRelease;
-        float elapsed = 0;
+        FramePacer pacer;
         // Set by RestoreMenuOutputWhenReady until the main camera is no longer the level's.
         bool waiting = false;
         float waitTime = 0;
@@ -875,12 +900,10 @@ namespace BeatCam {
                 DropMenuRigIfIdle();
                 return;
             }
-            state->elapsed += Time::get_unscaledDeltaTime();
             // A preview screen alone gets by with 30 fps; recordings and streams get the output rate.
-            float const interval = 1.0f / (kReplaceCapture ? output.config.fps : std::min(output.config.fps, 30));
-            if (state->elapsed < interval) return;
-            float const step = state->elapsed;
-            state->elapsed = std::fmod(step, interval);
+            float const step = state->pacer.Step(kReplaceCapture ? output.config.fps : std::min(output.config.fps, 30),
+                                                 Time::get_unscaledDeltaTime());
+            if (step < 0) return;
             auto render = [&](View& view) {
                 UpdateView(output, view, step, 0);
                 view.camera->Render();
@@ -1055,7 +1078,7 @@ namespace BeatCam {
             if (s.recording && !s.recording->AcceptsVideoFrames()) EndRecording(false);
             bool const live = s.outputPreview || kReplaceCapture;
             if ((paused && !live) || (!s.recording && !live) || s.views.empty()) {
-                s.sinceRender = 0;
+                s.pacer.sinceDraw = 0;
                 return;
             }
 
@@ -1065,14 +1088,8 @@ namespace BeatCam {
                 if (found.size() > 0) s.spawnRotation = found[0];
             }
 
-            s.sinceRender += dt;
-            float const interval = 1.0f / float(s.config.fps);
-            s.accumulator += dt;
-            if (s.accumulator < interval) return;
-            s.accumulator = std::fmod(s.accumulator, interval);
-
-            float const step = s.sinceRender;
-            s.sinceRender = 0;
+            float const step = s.pacer.Step(s.config.fps, dt);
+            if (step < 0) return;
             float const songTime = song ? song->_songTime : 0;
             auto const t0 = std::chrono::steady_clock::now();
             std::vector<FrameLayer> layers;

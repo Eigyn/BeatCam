@@ -17,4 +17,6 @@ namespace BeatCam::XrCapture {
     void Hold();
     // Main thread, when BeatCam has nothing to show: capture shows the game again.
     void Stop();
+    // Main thread. The headset's display refresh rate in Hz, or 0 if unknown.
+    float RefreshRate();
 }

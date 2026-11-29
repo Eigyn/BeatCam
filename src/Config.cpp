@@ -106,7 +106,7 @@ namespace BeatCam {
         c.preview = PreviewVisibility(preview);
         ReadBool(doc, "portrait", c.portrait);
         ReadNumber(doc, "height", c.height, 240, 1440);
-        ReadNumber(doc, "fps", c.fps, 1, 72);
+        ReadNumber(doc, "fps", c.fps, 1, 60);  // YouTube and Twitch stop at 60
         ReadNumber(doc, "bitrate", c.bitrate, 1'000'000, 40'000'000);
         if (doc.HasMember("outputDir") && doc["outputDir"].IsString()) c.outputDir = doc["outputDir"].GetString();
 

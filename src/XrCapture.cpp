@@ -458,6 +458,22 @@ namespace BeatCam::XrCapture {
         });
     }
 
+    float RefreshRate() {
+        // OVRPlugin's query behind OVRDisplay.displayFrequency; 0 is ovrpSuccess.
+        static auto const get = [] {
+            void* ovr = OpenLoaded("libOVRPlugin.so");
+            return ovr ? reinterpret_cast<int (*)(float*)>(dlsym(ovr, "ovrp_GetSystemDisplayFrequency2")) : nullptr;
+        }();
+        float hz = 0;
+        if (!get || get(&hz) != 0) hz = 0;
+        static float logged = -1;
+        if (hz != logged) {
+            logged = hz;
+            INFO("Headset refresh rate: {:.0f} Hz{}", hz, get ? "" : " (OVRPlugin has no query)");
+        }
+        return hz;
+    }
+
     void Stop() {
         if (!installRequested) return;
         AllowRetry();
