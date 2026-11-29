@@ -14,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 
+#include "UnityEngine/SystemInfo.hpp"
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "logging.hpp"
 #include "scotland2/shared/modloader.h"
@@ -141,10 +142,12 @@ namespace BeatCam::XrCapture {
         // over distance ahead), 0.839 to each side and centered 0.105 below. So BeatCam's frame
         // faces straight ahead too, moved down; tilting it would make its top look narrower.
         // Set to portrait (1080x1920), the recorder's frame is this one turned on its side around the same center.
-        // shortcut: Quest 3 numbers only; other headsets or recorder sizes need their own measurement.
+        // A Quest 3S's recorder and streams (BeamXR) show the same size centered straight ahead,
+        // measured from a landscape and a portrait stream.
+        // shortcut: Quest 3 and 3S only; other headsets use the Quest 3's numbers until measured.
         constexpr float kRecorderHalfWidth = 0.839f;
         constexpr float kRecorderHalfHeight = kRecorderHalfWidth * 9 / 16;  // the recorder's frame is 16:9
-        constexpr float kRecorderCenterY = -0.105f;
+        std::atomic<float> recorderCenterY = -0.105f;  // set by headset in Show
         constexpr float kMargin = 1.02f;  // a little bigger, so the eye's offset leaves no black edge
         constexpr float kDistance = 5.0f;  // meters; far enough that the eye offset barely shifts it
 
@@ -288,7 +291,7 @@ namespace BeatCam::XrCapture {
         float const halfHeight = out.portrait ? kRecorderHalfWidth : kRecorderHalfHeight;
         float const scale = std::max(halfWidth, halfHeight * out.width / out.height) * 2 * kDistance * kMargin;
         XrLayerQuad quad{kTypeLayerQuad, nullptr, 0, out.view, 0, {out.swapchain, {0, 0, out.width, out.height}, 0},
-                         {{0, 0, 0, 1}, {0, kDistance * kRecorderCenterY, -kDistance}}, scale, scale * out.height / out.width};
+                         {{0, 0, 0, 1}, {0, kDistance * recorderCenterY.load(), -kDistance}}, scale, scale * out.height / out.width};
         // Back to front: BeatCam's frame first, then the game's layers, each hidden from capture.
         out.submit.assign(1, reinterpret_cast<XrLayerHeader const*>(&quad));
         out.secure.resize(info->layerCount);
@@ -428,7 +431,13 @@ namespace BeatCam::XrCapture {
     }
 
     void Show(std::vector<FrameLayer> layers, int width, int height, bool portrait) {
-        if (!installRequested.exchange(true)) RenderBridge::QueueCall([] { installFailed = !TryInstall(); });
+        if (!installRequested.exchange(true)) {
+            // Unity's deviceModel, on the main thread, e.g. "Oculus Quest 3S".
+            auto const model = static_cast<std::string>(UnityEngine::SystemInfo::get_deviceModel());
+            if (model.find("Quest 3S") != std::string::npos) recorderCenterY = 0;
+            INFO("Capture: placing BeatCam's frame for {} ({:.3f} below straight ahead)", model, -recorderCenterY.load());
+            RenderBridge::QueueCall([] { installFailed = !TryInstall(); });
+        }
         // The runtime blocks it on the first frame it sees with our layers, a frame or two after this.
         static auto lastAudioCheck = std::chrono::steady_clock::time_point{};
         if (auto now = std::chrono::steady_clock::now(); installed && now - lastAudioCheck > std::chrono::milliseconds(250)) {
