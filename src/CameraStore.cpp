@@ -32,7 +32,7 @@ namespace BeatCam {
         bool Exists(fs::path const& path) {
             std::error_code ec;
             auto const status = fs::symlink_status(path, ec);
-            return fs::exists(status) || (ec && ec != std::errc::no_such_file_or_directory);
+            return fs::status_known(status) ? fs::exists(status) : bool(ec);
         }
 
         bool Remove(fs::path const& path) {
@@ -170,12 +170,11 @@ namespace BeatCam {
         if (!ValidNewName(name)) return CameraNameStatus::Invalid;
         std::error_code ec;
         auto const status = fs::symlink_status(CameraPath(name), ec);
-        if (fs::exists(status)) return CameraNameStatus::InUse;
-        if (ec && ec != std::errc::no_such_file_or_directory) {
-            ERROR("Could not check the camera directory: {}", ec.message());
-            return CameraNameStatus::Unavailable;
-        }
-        return CameraNameStatus::Available;
+        // symlink_status can set an error code alongside a known not_found status.
+        if (fs::status_known(status))
+            return fs::exists(status) ? CameraNameStatus::InUse : CameraNameStatus::Available;
+        ERROR("Could not check the camera directory: {} ({})", ec.message(), ec.value());
+        return CameraNameStatus::Unavailable;
     }
 
     std::optional<std::string> AddCamera(std::string name, CameraStyle style, int layer) {
