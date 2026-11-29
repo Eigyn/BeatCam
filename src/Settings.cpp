@@ -380,12 +380,15 @@ namespace BeatCam::Settings {
                 rebuild = true;
                 return;
             }
-            bool const sync = config.preview != edited.preview || config.width != edited.width ||
-                              config.height != edited.height || config.fps != edited.fps;
+            bool const resized = config.width != edited.width || config.height != edited.height || config.fps != edited.fps;
+            bool const sync = resized || config.preview != edited.preview;
+            // A running video keeps its size and frame rate, so it ends here and a new one can start.
+            bool const saved = resized && ManualRecordingActive();
+            if (saved) StopManualRecording();
             config = edited;
             if (sync) SyncMenuOutput(config, setup);
-            Report("");
-            rebuild = refresh;
+            Report(saved ? "Recording saved: the video size or frame rate changed." : "");
+            rebuild = refresh || saved;
         }
 
         void OpenDialog(StringW heading, StringW initial, bool input, StringW accept,
@@ -743,6 +746,21 @@ namespace BeatCam::Settings {
         }
 
         void RecordingPage(GameObject* rows) {
+            // On every Recording sub tab. "PlayButton" is the game's blue action button.
+            bool const recording = ManualRecordingActive();
+            auto record = BSML::Lite::CreateUIButton(rows, recording ? "Stop Recording" : "Start Recording", "PlayButton", [this] {
+                if (ManualRecordingActive()) {
+                    StopManualRecording();
+                    Report("Recording saved.");
+                } else {
+                    Report(StartManualRecording() ? "Recording. It keeps going through songs and menus until you stop it here."
+                                                  : "The recording could not start.");
+                }
+                rebuild = true;  // relabel the button
+            });
+            record->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_preferredHeight(8);
+            Hint(record, recording ? "Finish and save the video."
+                                   : "Record BeatCam's view from now on, in menus and songs, until you press Stop Recording.");
             switch (RecordingTab(subTab[int(Page::Recording)])) {
                 case RecordingTab::Video: {
                     Hint(BSML::Lite::CreateToggle(rows, "Record songs", config.enabled, [this](bool value) {

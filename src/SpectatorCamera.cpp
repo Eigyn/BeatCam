@@ -54,6 +54,7 @@
 DEFINE_TYPE(BeatCam, SpectatorCamera);
 DEFINE_TYPE(BeatCam, AudioTap);
 DEFINE_TYPE(BeatCam, MenuPreviewRunner);
+DEFINE_TYPE(BeatCam, ManualRecorder);
 
 using namespace UnityEngine;
 
@@ -190,6 +191,40 @@ namespace BeatCam {
             std::filesystem::create_directories(fallback, ec);
             s.path = fallback + file;
             return Recording::Start(s);
+        }
+
+        std::shared_ptr<Recording> manualRecording;
+        SafePtrUnity<ManualRecorder> manualHost;
+
+        // The tap on the active listener, added if it has none. Unity mixes through the one active
+        // and enabled listener; a filter on any other is never called.
+        AudioTap* TapActiveListener() {
+            for (auto l : Object::FindObjectsOfType<AudioListener*>()) {
+                if (!l->get_isActiveAndEnabled()) continue;
+                auto go = l->get_gameObject();
+                if (auto tap = go->GetComponent<AudioTap*>()) return tap;
+                return go->AddComponent<AudioTap*>();
+            }
+            return nullptr;
+        }
+
+        void EndManualRecording(bool immediate) {
+            if (!manualRecording) return;
+            SetAudioTarget(nullptr);
+            RenderBridge::QueueEnd(manualRecording);
+            manualRecording->Stop(immediate);
+            manualRecording.reset();
+        }
+
+        void FeedManualRecording(std::vector<FrameLayer> const& layers, int width, int height) {
+            if (!manualRecording) return;
+            if (!manualRecording->AcceptsVideoFrames()) {
+                EndManualRecording(false);  // the encoder stopped (error or full storage)
+                return;
+            }
+            // Cameras sized for another output would land in the wrong place in this video.
+            if (manualRecording->Width() != width || manualRecording->Height() != height) return;
+            RenderBridge::QueueFrame(manualRecording, layers, manualRecording->VideoFramePtsNs());
         }
 
         void LogStats(SpectatorState& s) {
@@ -473,10 +508,12 @@ namespace BeatCam {
             state.previewParent.clear();
         }
 
+        // The menu cameras' latest render goes to the headset's capture and the manual recording.
         void ShowMenuCapture(SpectatorState const& output) {
             if (!kReplaceCapture || output.views.empty()) return;
             std::vector<FrameLayer> layers;
             for (auto const& view : output.views) layers.push_back(view.layer);
+            FeedManualRecording(layers, output.config.width, output.config.height);
             XrCapture::Show(std::move(layers), output.config.width, output.config.height);
         }
 
@@ -543,6 +580,7 @@ namespace BeatCam {
             }
             // Right away, so recordings never flash the game's view while cameras are rebuilt.
             ShowMenuCapture(output);
+            if (manualRecording) TapActiveListener();  // back in the menu, its listener carries the sound
             if (output.views.empty()) XrCapture::Stop();
             if (config.preview != PreviewVisibility::Hidden) output.outputPreview = ShowOutput(output, false);
         });
@@ -569,6 +607,46 @@ namespace BeatCam {
             // Waiting for any camera other than the level's, so a menu camera that is already main
             // starts right away.
             menuPreview->state->levelCamera = lastLevelCamera;
+        });
+    }
+
+    bool StartManualRecording() {
+        if (manualRecording) return true;
+        Guard("Starting a recording", [] {
+            auto const config = LoadConfig();
+            manualRecording = StartRecording(config);
+            if (!manualRecording) return;
+            if (config.audio) {
+                if (TapActiveListener()) SetAudioTarget(manualRecording);
+                else WARNING("No active AudioListener; recording video only");
+            }
+            if (!manualHost) {
+                auto go = GameObject::New_ctor("BeatCam Manual Recording");
+                Object::DontDestroyOnLoad(go);
+                manualHost = go->AddComponent<ManualRecorder*>();
+            }
+        });
+        return manualRecording != nullptr;
+    }
+
+    void StopManualRecording() {
+        Guard("Stopping the recording", [] { EndManualRecording(false); });
+    }
+
+    bool ManualRecordingActive() { return manualRecording != nullptr; }
+
+    void ManualRecorder::OnApplicationPause(bool pauseStatus) {
+        Guard("Handling app pause", [&] {
+            if (pauseStatus && manualRecording) {
+                // The app may be killed while suspended, so finish the file now.
+                INFO("App paused; finishing the recording");
+                EndManualRecording(true);
+                resumeRecording = true;
+            } else if (!pauseStatus && resumeRecording) {
+                resumeRecording = false;
+                INFO("App resumed; starting a new recording");
+                StartManualRecording();
+            }
         });
     }
 
@@ -762,7 +840,8 @@ namespace BeatCam {
             return;
         }
         bool const showOutput = c.preview == PreviewVisibility::MenusAndSongs;
-        bool const record = c.enabled && c.renderEnabled;
+        // A running manual recording takes this song too, so it doesn't get its own file.
+        bool const record = c.enabled && c.renderEnabled && !manualRecording;
         if (!showOutput && !record && !kReplaceCapture) {
             INFO("renderEnabled is false; measuring frame times only");
             return;
@@ -817,14 +896,10 @@ namespace BeatCam {
         INFO("Cameras for this song: {}{}", list, Level::is360 ? "(360 level)" : "");
 
         if (showOutput) s.outputPreview = ShowOutput(s, true);
+        if (manualRecording) audioTap = TapActiveListener();  // the manual recording hears this level
         if (!record) return;
         if (c.audio) {
-            // Unity mixes through the one active and enabled listener; a filter on any other is never called.
-            for (auto l : Object::FindObjectsOfType<AudioListener*>()) {
-                if (!l->get_isActiveAndEnabled()) continue;
-                audioTap = l->get_gameObject()->AddComponent<AudioTap*>();
-                break;
-            }
+            audioTap = TapActiveListener();
             if (!audioTap) WARNING("No active AudioListener; recording video only");
         }
         BeginRecording();
@@ -892,6 +967,7 @@ namespace BeatCam {
             }
             s.renderCpuMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             s.renders++;
+            FeedManualRecording(layers, s.config.width, s.config.height);  // pauses included
             if (kReplaceCapture) XrCapture::Show(layers, s.config.width, s.config.height);
             if (s.recording && !paused) RenderBridge::QueueFrame(s.recording, std::move(layers), s.recording->VideoFramePtsNs());
         });

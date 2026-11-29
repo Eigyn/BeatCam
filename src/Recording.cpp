@@ -151,14 +151,23 @@ namespace BeatCam {
     void Recording::PushAudio(float const* samples, int frames, int channels) {
         // Audio from before the first video frame is dropped, so both tracks start together.
         if (!acceptAudio || paused || !clockStarted || frames <= 0 || channels <= 0) return;
+        int64_t const nowUs = ElapsedNs() / 1000;
         if (!audioSeen) {
-            audioStartUs = ElapsedNs() / 1000;
+            audioStartUs = nowUs;
             audioSeen = true;
         }
         std::lock_guard lock(audioMutex);
         // Bound memory if the worker stalls: two seconds of stereo.
         size_t const cap = size_t(settings.sampleRate) * 2 * 2;
         if (audioQueue.size() > cap) return;
+        // Audio timestamps count samples, so a stretch without callbacks (a scene load with no active
+        // listener, or samples dropped above) would pull the rest of the sound early. Fill it with
+        // silence. Gaps under 0.2 s are callback jitter.
+        int64_t const rate = settings.sampleRate;
+        int64_t const gap = (nowUs - audioStartUs) * rate / 1'000'000 - audioFramesPushed;
+        int64_t const silence = gap > rate / 5 ? std::min(gap, rate * 10) : 0;
+        audioQueue.resize(audioQueue.size() + size_t(silence) * 2, 0);
+        audioFramesPushed += silence + frames;
         size_t const base = audioQueue.size();
         audioQueue.resize(base + size_t(frames) * 2);
         int16_t* out = audioQueue.data() + base;

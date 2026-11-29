@@ -27,6 +27,13 @@ namespace BeatCam {
     void StopMenuPreviews();
     // The callback receives the pose when the trigger is released.
     void SetMenuCameraGizmo(std::function<void(UnityEngine::Pose)> onRelease);
+
+    // A recording the player starts and stops, of BeatCam's output in every scene (menus, songs
+    // and the loads between), fed by whichever cameras are running. While it runs, songs don't
+    // start their own files. Main thread.
+    bool StartManualRecording();  // false if it could not start
+    void StopManualRecording();
+    bool ManualRecordingActive();
 }
 
 // Lives on the level's AudioTimeSyncController, so it is destroyed with the level, which
@@ -51,6 +58,15 @@ DECLARE_CLASS_CODEGEN(BeatCam, SpectatorCamera, UnityEngine::MonoBehaviour) {
 // Listener filter on the game's AudioListener: copies the final mix into the recording.
 DECLARE_CLASS_CODEGEN(BeatCam, AudioTap, UnityEngine::MonoBehaviour) {
     DECLARE_INSTANCE_METHOD(void, OnAudioFilterRead, ArrayW<float> data, int channels);
+};
+
+// Lives as long as the game: finishes the manual recording when the app is suspended (it may be
+// killed) and starts a new one on resume.
+DECLARE_CLASS_CODEGEN(BeatCam, ManualRecorder, UnityEngine::MonoBehaviour) {
+    DECLARE_INSTANCE_METHOD(void, OnApplicationPause, bool pauseStatus);
+
+   public:
+    bool resumeRecording = false;
 };
 
 DECLARE_CLASS_CODEGEN(BeatCam, MenuPreviewRunner, UnityEngine::MonoBehaviour) {

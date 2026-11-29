@@ -104,6 +104,7 @@ namespace BeatCam {
         std::atomic<int64_t> audioStartUs = 0;
         std::mutex audioMutex;
         std::vector<int16_t> audioQueue;  // guarded by audioMutex
+        int64_t audioFramesPushed = 0;    // guarded by audioMutex; includes inserted silence
         std::vector<int16_t> audioLocal;  // worker only
         int64_t audioFramesQueued = 0;
         bool audioInputEnded = false;
