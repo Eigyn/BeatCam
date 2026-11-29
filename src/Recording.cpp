@@ -83,7 +83,10 @@ namespace BeatCam {
             ERROR("Not recording: less than 500 MB free in {}", dir);
             return nullptr;
         }
-        r->fd = open(s.path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        // Never replace a file: a recording started in the same second (an app resume) gets "-2" etc.
+        std::string const stem = s.path.substr(0, s.path.rfind('.')), extension = s.path.substr(stem.size());
+        for (int n = 2; (r->fd = open(s.path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644)) < 0 && errno == EEXIST && n < 100; n++)
+            s.path = stem + "-" + std::to_string(n) + extension;
         if (r->fd < 0) {
             WARNING("Can't create {}: {}", s.path, strerror(errno));
             return nullptr;
@@ -185,7 +188,9 @@ namespace BeatCam {
             Drain(video, videoTrack, 10'000);
             if (audio) Drain(audio, audioTrack, 0);
 
-            if (audio && !audioSeen && ElapsedNs() > kAudioWaitNs) DropAudio("S4: no OnAudioFilterRead callbacks");
+            // Also when the video ends first: the muxer waits for audio, so a short recording that
+            // never got any would otherwise lose its video too.
+            if (audio && !audioSeen && (ElapsedNs() > kAudioWaitNs || videoTrack.done)) DropAudio("S4: no OnAudioFilterRead callbacks");
             // The audio format can arrive before the first samples do (see TryStartMuxer).
             TryStartMuxer();
 
@@ -202,7 +207,8 @@ namespace BeatCam {
     }
 
     void Recording::FeedAudio(bool endInput) {
-        {
+        // While the encoder takes no input, samples wait in the capped queue instead of growing here.
+        if (audioLocal.size() < size_t(settings.sampleRate) * 2 * 2) {
             std::lock_guard lock(audioMutex);
             audioLocal.insert(audioLocal.end(), audioQueue.begin(), audioQueue.end());
             audioQueue.clear();
@@ -312,9 +318,11 @@ namespace BeatCam {
     void Recording::Finish() {
         acceptAudio = false;
         if (muxerStarted) {
-            AMediaMuxer_stop(muxer);
-            INFO("Saved {} ({} video frames, {:.1f} s, audio {})", settings.path, videoFrames, ElapsedNs() / 1e9,
-                 audio ? "on" : "off");
+            if (media_status_t st = AMediaMuxer_stop(muxer); st == AMEDIA_OK)
+                INFO("Saved {} ({} video frames, {:.1f} s, audio {})", settings.path, videoFrames, ElapsedNs() / 1e9,
+                     audio ? "on" : "off");
+            else
+                ERROR("Could not finish {} ({}); the file may not play", settings.path, (int)st);
         } else {
             WARNING("Nothing was encoded; removing {}", settings.path);
         }

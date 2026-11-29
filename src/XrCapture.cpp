@@ -142,11 +142,13 @@ namespace BeatCam::XrCapture {
         // faces straight ahead too, moved down; tilting it would make its top look narrower.
         // shortcut: Quest 3 numbers only; other headsets or recorder sizes need their own measurement.
         constexpr float kRecorderHalfWidth = 0.839f;
+        constexpr float kRecorderHalfHeight = kRecorderHalfWidth * 9 / 16;  // the recorder's frame is 16:9
         constexpr float kRecorderCenterY = -0.105f;
         constexpr float kMargin = 1.02f;  // a little bigger, so the eye's offset leaves no black edge
         constexpr float kDistance = 5.0f;  // meters; far enough that the eye offset barely shifts it
 
-        std::atomic<bool> installRequested = false, installed = false;
+        // A failed install is tried again at the next scene change (Hold or Stop), not every frame.
+        std::atomic<bool> installRequested = false, installed = false, installFailed = false;
 
         // Long enough for a menu-to-song or song-to-menu load.
         constexpr auto kHoldLimit = std::chrono::seconds(8);
@@ -159,8 +161,10 @@ namespace BeatCam::XrCapture {
             int width = 0, height = 0;
         } pending;  // guarded by mutex
 
-        // The game's frame-submit thread only.
+        // The game's frame-submit thread only (Unity's render thread, like the queued calls). After a
+        // failure the game's view shows until the next scene change tries again.
         struct {
+            XrSession session = nullptr;  // the one view and swapchain belong to
             XrSpace view = nullptr;
             XrSwapchain swapchain = nullptr;
             std::vector<uint32_t> images;
@@ -173,6 +177,13 @@ namespace BeatCam::XrCapture {
         } out;
 
         bool Prepare(XrSession session, int width, int height) {
+            if (session != out.session) {
+                // A new session (the old one ended) owns none of our objects; the old ones went with it.
+                out.session = session;
+                out.view = nullptr;
+                out.swapchain = nullptr;
+                out.hasImage = false;
+            }
             if (!out.view) {
                 XrReferenceSpaceCreateInfo info{kTypeReferenceSpaceCreateInfo, nullptr, kReferenceSpaceView, {{0, 0, 0, 1}, {0, 0, 0}}};
                 if (auto r = xr.createReferenceSpace(session, &info, &out.view); r < 0) {
@@ -265,9 +276,11 @@ namespace BeatCam::XrCapture {
         }
         if (!out.hasImage) return EndFrame(session, info);
 
-        float const width = 2 * kDistance * kRecorderHalfWidth * kMargin;
+        // Cover the recorder's whole frame: an output wider than 16:9 loses its sides, a narrower one
+        // its top and bottom, but the game's excluded view never shows around it.
+        float const scale = std::max(kRecorderHalfWidth, kRecorderHalfHeight * out.width / out.height) * 2 * kDistance * kMargin;
         XrLayerQuad quad{kTypeLayerQuad, nullptr, 0, out.view, 0, {out.swapchain, {0, 0, out.width, out.height}, 0},
-                         {{0, 0, 0, 1}, {0, kDistance * kRecorderCenterY, -kDistance}}, width, width * out.height / out.width};
+                         {{0, 0, 0, 1}, {0, kDistance * kRecorderCenterY, -kDistance}}, scale, scale * out.height / out.width};
         // Back to front: BeatCam's frame first, then the game's layers, each hidden from capture.
         out.submit.assign(1, reinterpret_cast<XrLayerHeader const*>(&quad));
         out.secure.resize(info->layerCount);
@@ -309,19 +322,19 @@ namespace BeatCam::XrCapture {
         }
 
         // Render thread, so the hook is never written while the game is inside xrEndFrame.
-        void Install() {
+        bool TryInstall() {
             void* ovr = OpenLoaded("libOVRPlugin.so");
             void* loader = OpenLoaded("libopenxr_loader.so");
             if (!ovr || !loader) {
                 ERROR("Capture: OVRPlugin or the OpenXR loader is not loaded ({})", dlerror());
-                return;
+                return false;
             }
             auto handles = reinterpret_cast<int (*)(uint64_t*, uint64_t*)>(dlsym(ovr, "ovrp_GetNativeOpenXRHandles"));
             xr.getProcAddr = reinterpret_cast<decltype(xr.getProcAddr)>(dlsym(loader, "xrGetInstanceProcAddr"));
             uint64_t instanceHandle = 0, sessionHandle = 0;
             if (!handles || !xr.getProcAddr || handles(&instanceHandle, &sessionHandle) != 0 || !instanceHandle) {
                 ERROR("Capture: could not get the game's OpenXR instance");
-                return;
+                return false;
             }
             auto const instance = reinterpret_cast<XrInstance>(instanceHandle);
             auto get = [&]<typename T>(T& fn, XrInstance from, char const* name) {
@@ -339,7 +352,7 @@ namespace BeatCam::XrCapture {
                 !get(xr.acquireImage, instance, "xrAcquireSwapchainImage") || !get(xr.waitImage, instance, "xrWaitSwapchainImage") ||
                 !get(xr.releaseImage, instance, "xrReleaseSwapchainImage") ||
                 !get(xr.createReferenceSpace, instance, "xrCreateReferenceSpace"))
-                return;
+                return false;
 
             uint32_t count = 0;
             xr.enumerateExtensions(nullptr, 0, &count, nullptr);
@@ -354,6 +367,16 @@ namespace BeatCam::XrCapture {
             static auto logger = Paper::ConstLoggerContext(MOD_ID);
             INSTALL_HOOK_DIRECT(logger, EndFrame, reinterpret_cast<void*>(endFrame));
             installed = true;
+            return true;
+        }
+
+        // Main thread, at a scene change: a failed install or frame gets one more try.
+        void AllowRetry() {
+            if (installFailed.exchange(false)) installRequested = false;
+            RenderBridge::QueueCall([] {
+                std::lock_guard lock(mutex);
+                out.failed = false;
+            });
         }
     }
 
@@ -397,7 +420,7 @@ namespace BeatCam::XrCapture {
     }
 
     void Show(std::vector<FrameLayer> layers, int width, int height) {
-        if (!installRequested.exchange(true)) RenderBridge::QueueCall(Install);
+        if (!installRequested.exchange(true)) RenderBridge::QueueCall([] { installFailed = !TryInstall(); });
         // The runtime blocks it on the first frame it sees with our layers, a frame or two after this.
         static auto lastAudioCheck = std::chrono::steady_clock::time_point{};
         if (auto now = std::chrono::steady_clock::now(); installed && now - lastAudioCheck > std::chrono::milliseconds(250)) {
@@ -417,6 +440,7 @@ namespace BeatCam::XrCapture {
 
     void Hold() {
         if (!installRequested) return;
+        AllowRetry();
         RenderBridge::QueueCall([] {
             std::lock_guard lock(mutex);
             if (!pending.active || pending.held) return;
@@ -429,6 +453,7 @@ namespace BeatCam::XrCapture {
 
     void Stop() {
         if (!installRequested) return;
+        AllowRetry();
         RenderBridge::QueueCall([] {
             std::lock_guard lock(mutex);
             pending.active = pending.fresh = pending.held = false;

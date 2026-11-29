@@ -51,10 +51,20 @@ namespace BeatCam {
                 time += deltaTime;
             }
             if (time > script->duration) {
-                if (!script->loop || script->duration <= 0) return std::nullopt;
-                time = std::fmod(time, script->duration);
-                lastTime = time;
-                index = 0;
+                if (script->duration <= 0) return std::nullopt;
+                if (!script->loop) {
+                    // Play out to the end once, so a frame that skips past it still lands on the
+                    // last keyframe (Camera2 stopped where the previous frame was).
+                    if (finished) return std::nullopt;
+                    finished = true;
+                    time = script->duration;
+                } else {
+                    time = std::fmod(time, script->duration);
+                    lastTime = time;
+                    index = 0;
+                }
+            } else {
+                finished = false;
             }
             std::optional<std::pair<int, float>> active;
             for (;;) {
@@ -64,6 +74,9 @@ namespace BeatCam {
                         index--;
                         if (frames[index].startTime <= time) break;
                     }
+                    // The transition into this frame starts from the frame before it, which the
+                    // caller's cached pose may be past (Camera2 kept the later pose).
+                    if (index > 0) onReached(index - 1);
                     lastTime = time;
                 }
                 auto const& f = frames[index];
@@ -89,5 +102,6 @@ namespace BeatCam {
         float time = 0;
         float lastTime = 0;
         int index = 0;
+        bool finished = false;  // a non-looping script has played out
     };
 }

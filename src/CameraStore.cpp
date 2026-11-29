@@ -214,7 +214,8 @@ namespace BeatCam {
     }
 
     bool AddCustomScene(std::string const& name) {
-        if (!ValidNewName(name)) return false;
+        // "Automatic" is the scene picker's built-in choice, so a scene with that name couldn't be picked.
+        if (!ValidNewName(name) || name == "Automatic") return false;
         return EditScene("customScenes", [&](auto& group, auto& allocator) {
             if (group.HasMember(name.c_str())) return false;
             JsonFile::Set(group, name.c_str(), rapidjson::Value(rapidjson::kArrayType), allocator);

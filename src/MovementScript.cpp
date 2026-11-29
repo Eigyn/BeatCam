@@ -80,16 +80,23 @@ namespace BeatCam {
 
     std::optional<MovementScript> ParseMovementScript(std::string const& json) {
         MovementScript s;
+        auto lower = [](std::string text) {
+            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+            return text;
+        };
         rapidjson::Document doc;
-        if (json.find("Movements") != std::string::npos) {
-            std::string lower = json;
-            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
-            doc.Parse(lower.c_str());
+        doc.Parse(json.c_str());
+        if (doc.HasParseError() || !doc.IsObject()) return std::nullopt;
+        // A CameraPlus script has a top-level "Movements" list. The word elsewhere, such as in a
+        // Camera2 script's note, doesn't make it one.
+        bool const cameraPlus = std::any_of(doc.MemberBegin(), doc.MemberEnd(), [&](auto const& member) {
+            return lower(std::string(member.name.GetString(), member.name.GetStringLength())) == "movements";
+        });
+        if (cameraPlus) {
+            doc.Parse(lower(json).c_str());
             if (doc.HasParseError() || !doc.IsObject()) return std::nullopt;
             ParseCameraPlus(doc, s);
         } else {
-            doc.Parse(json.c_str());
-            if (doc.HasParseError() || !doc.IsObject()) return std::nullopt;
             ParseCamera2(doc, s);
         }
         if (s.frames.empty()) return std::nullopt;

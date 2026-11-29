@@ -168,6 +168,42 @@ static void MovementTests() {
     Check(cp && cp->frames.size() == 2 && !cp->syncToSong, "CameraPlus script converts to two frames");
     if (cp) Check(Near(cp->frames[0].fov, 70) && cp->frames[1].eased && Near(cp->duration, 3), "CameraPlus fields");
     Check(!ParseMovementScript(R"({"frames": []})").has_value(), "script without frames rejected");
+
+    auto noted = ParseMovementScript(R"({"notes": "Movements", "frames": [
+        {"position": {"x": 1, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}, "duration": 1}]})");
+    Check(noted && noted->frames.size() == 1, "a Camera2 script that mentions Movements stays a Camera2 script");
+
+    auto once = ParseMovementScript(R"({"syncToSong": false, "loop": false, "frames": [
+        {"position": {"x": 0, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}, "duration": 0, "holdTime": 0},
+        {"position": {"x": 10, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}, "duration": 1, "holdTime": 0}
+    ]})");
+    Check(once && Near(once->duration, 1), "one-second script");
+    if (once) {
+        MovementPlayer q(&*once);
+        reached = -1;
+        q.Update(0.98f, std::nullopt, onReached);
+        q.Update(0.04f, std::nullopt, onReached);  // skips past the end
+        Check(reached == 1, "a frame past the end of a non-looping script lands on its last keyframe");
+        reached = -1;
+        Check(!q.Update(0.5f, std::nullopt, onReached) && reached == -1, "a finished script stays put");
+    }
+
+    auto synced = ParseMovementScript(R"({"syncToSong": true, "loop": false, "frames": [
+        {"position": {"x": 0, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}, "duration": 0, "holdTime": 0},
+        {"position": {"x": 10, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}, "duration": 4, "holdTime": 0},
+        {"position": {"x": 20, "y": 0, "z": 0}, "rotation": {"x": 0, "y": 0, "z": 0}, "duration": 4, "holdTime": 0}
+    ]})");
+    if (synced) {
+        MovementPlayer back(&*synced);
+        float startX = -1;  // the transition's start pose, as SpectatorCamera caches it
+        auto pose = [&](int i) { startX = synced->frames[i].position[0]; };
+        back.Update(0, 5.0f, pose);
+        auto mid = back.Update(0, 2.0f, pose);  // seek back into the first transition
+        Check(mid && mid->first == 1 && Near(mid->second, 0.5f) && Near(startX, 0),
+              "seeking back into a transition starts it from the frame before");
+    } else {
+        Check(false, "song-synced script parses");
+    }
 }
 
 static void CullingMaskTests() {

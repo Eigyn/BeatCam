@@ -340,7 +340,8 @@ namespace BeatCam::Settings {
 
         void Select(std::string const& name) {
             if (selected == name) return;
-            moving = false;  // reopening the preview drops the handle
+            // Drop the handle now: releasing it later in this frame would save its pose to the new camera.
+            StopMoving();
             selected = name;
             Report("");
             rebuildPreview = true;
@@ -657,7 +658,7 @@ namespace BeatCam::Settings {
                     break;
                 case CameraTab::Movement: {
                     if (firstPerson) RowText(rows, "Movement scripts only move positionable cameras.");
-                    toggle("From origin", "On: script positions are world positions. Off: they add to the camera's own position.",
+                    toggle("From origin", "On: script positions are world positions (turning with the track on 360° levels with Follow 360). Off: they add to the camera's own position.",
                            camera->movement.fromOrigin, [](auto& c, auto v) { c.movement.fromOrigin = v; });
                     std::vector<std::string> names;
                     for (auto const& entry : scripts) names.push_back(entry.first);

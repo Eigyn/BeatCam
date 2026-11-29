@@ -157,11 +157,11 @@ namespace BeatCam {
         Quaternion Mul(Quaternion a, Quaternion b) { return Quaternion::op_Multiply(a, b); }
         Quaternion Euler(float const (&e)[3]) { return Quaternion::Euler(e[0], e[1], e[2]); }
 
-        // Camera2 Smoothfollow.ClampAngle: limits like -80:80 on a 0..360 Euler angle.
+        // Limits like -80:80 on a 0..360 Euler angle. Camera2's Smoothfollow.ClampAngle checks only
+        // one bound per half turn, so a range like 30:60 let 20 through; this checks both.
         float ClampAngle(float angle, float from, float to) {
-            if (angle < 0) angle += 360;
-            if (angle > 180) return std::max(angle, 360 + from);
-            return std::min(angle, to);
+            if (angle > 180) angle -= 360;
+            return std::clamp(angle, from, to);
         }
 
         // Unity's Mathf.LerpAngle.
@@ -345,7 +345,8 @@ namespace BeatCam {
         }
 
         void UpdateFollow360(View& v, Vector3 offsetPos, Vector3 roomCenter, float targetRotation, float dt) {
-            if (targetRotation == 0 || v.rotateAmount == targetRotation) return;
+            // Camera2 also skipped a target of 0, which left the camera turned when the track came back.
+            if (v.rotateAmount == targetRotation) return;
             float step = targetRotation;
             // Don't spend steps on the last little bit.
             if (std::abs(v.rotateAmount - targetRotation) > 0.3f) step = LerpAngle(v.rotateAmount, targetRotation, dt * v.config.follow360.smoothing);
@@ -410,6 +411,8 @@ namespace BeatCam {
             t->set_position(pos);
             t->set_rotation(rot);
             v.camera->set_fieldOfView(v.fov);
+            // Script keyframes zoom orthographic cameras too (ConfigureCamera's factor).
+            if (c.orthographic) v.camera->set_orthographicSize(v.fov * 0.0333f);
         }
 
         // A new texture shows leftover GPU memory until the camera first draws into it, so a
@@ -420,6 +423,8 @@ namespace BeatCam {
         }
 
         SafePtrUnity<MenuPreviewRunner> menuPreview;
+        // The last level's head camera, compared only: it may already be destroyed.
+        Camera* lastLevelCamera = nullptr;
 
         MenuPreviewState* GetMenuPreview() {
             if (menuPreview && menuPreview->state && menuPreview->state->main) return menuPreview->state;
@@ -553,12 +558,17 @@ namespace BeatCam {
 
     void RestoreMenuOutputWhenReady() {
         Guard("Waiting for the menu camera", [] {
+            // Already running on the current camera (a menu scene change inside the menu): keep it.
+            Camera* main = Camera::get_main();
+            if (menuPreview && menuPreview->state && menuPreview->state->main && menuPreview->state->main.ptr() == main) return;
             StopMenuPreviews();
             auto host = GameObject::New_ctor("BeatCam Menu Preview Rig");
             menuPreview = host->AddComponent<MenuPreviewRunner*>();
             menuPreview->state = new MenuPreviewState;
             menuPreview->state->waiting = true;
-            menuPreview->state->levelCamera = Camera::get_main();
+            // Waiting for any camera other than the level's, so a menu camera that is already main
+            // starts right away.
+            menuPreview->state->levelCamera = lastLevelCamera;
         });
     }
 
@@ -710,7 +720,8 @@ namespace BeatCam {
             auto host = song->get_gameObject();
             if (host->GetComponent<SpectatorCamera*>()) return;
             Config config = LoadConfig();
-            if (!config.enabled && config.preview != PreviewVisibility::MenusAndSongs) return;
+            // The cameras also feed the headset's capture, so they run with recording off.
+            if (!config.enabled && config.preview != PreviewVisibility::MenusAndSongs && !kReplaceCapture) return;
             auto self = host->AddComponent<SpectatorCamera*>();
             self->song = song;
             self->state = new SpectatorState{config};
@@ -737,6 +748,7 @@ namespace BeatCam {
             return;
         }
         s.head = main->get_transform();
+        lastLevelCamera = main;
         s.setup = LoadCameraSetup();
 
         std::vector<SceneType> candidates;
@@ -913,6 +925,7 @@ namespace BeatCam {
             for (auto& v : state->views) v.Release();
         });
         Level::relayerWalls = false;
+        Level::is360 = false;  // menu cameras must not take the level's 360 offset handling
         delete state;
         state = nullptr;
     }

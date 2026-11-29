@@ -30,7 +30,7 @@ namespace BeatCam::RenderBridge {
 
         // Render thread only.
         struct {
-            bool initTried = false;
+            EGLContext triedContext = reinterpret_cast<EGLContext>(-1);  // the Unity context Init last ran with
             bool ready = false;
             EGLDisplay display = EGL_NO_DISPLAY;
             EGLConfig config = nullptr;
@@ -95,7 +95,6 @@ void main() {
 
         // Creates our own context in Unity's share group, so Unity's GL state is never touched.
         bool Init() {
-            gl.initTried = true;
             EGLContext unity = eglGetCurrentContext();
             if (unity == EGL_NO_CONTEXT) {
                 ERROR("S2 FAIL: no current EGL context on Unity's render thread (is the game on Vulkan?)");
@@ -207,16 +206,21 @@ void main() {
                 c = std::move(queue.front());
                 queue.pop_front();
             }
-            if (gl.ready && eglGetCurrentContext() != gl.unityContext) {
+            EGLContext const current = eglGetCurrentContext();
+            if (gl.ready && current != gl.unityContext) {
                 // Unity can recreate its context across an app pause; ours must share with the new one.
                 WARNING("Unity's GL context changed; recreating the encoder context");
                 eglDestroyContext(gl.display, gl.context);
                 gl.context = EGL_NO_CONTEXT;
                 gl.program = 0;
                 gl.targetFbo = 0;
-                gl.initTried = false;
+                gl.ready = false;
             }
-            if (!gl.initTried) gl.ready = Init();
+            // Setup is tried once per Unity context, so a failure is retried when the context changes.
+            if (!gl.ready && current != gl.triedContext) {
+                gl.triedContext = current;
+                gl.ready = Init();
+            }
             if (c.kind == Command::Kind::Call) {
                 c.call();
             } else if (c.kind == Command::Kind::End) {
