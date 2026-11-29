@@ -11,6 +11,7 @@ namespace BeatCam {
     // match Camera2's JSON, so PC camera files load unchanged. Settings Camera2 has but BeatCam
     // does not use (render scale, anti-aliasing, VMC, multiplayer, post-processing) are ignored.
     enum class CameraType { FirstPerson, Attached, Positionable };
+    enum class CameraStyle { Default, Side, Back, ThirdPerson, Avatar };
     enum class WallVisibility { Visible, Transparent, Hidden };
     enum class NoteVisibility { Hidden, Visible, ForceCustomNotes };
     enum class AvatarVisibility { Hidden, Visible, ForceVisibleInFP };
@@ -74,6 +75,7 @@ namespace BeatCam {
     std::optional<std::string> PatchCameraJson(std::string const& json, CameraConfig const& before, CameraConfig const& after);
     // BeatCam's first camera: third person, behind and above the player, in Camera2's format.
     std::string DefaultCameraJson();
+    std::optional<std::string> CameraStyleJson(CameraStyle style, int layer);
 
     // Camera2 "min:max" bounds; either side may be empty or "Infinity".
     Range ParseRange(std::string const& text);

@@ -24,7 +24,10 @@ namespace BeatCam {
     // Every script in MovementScripts/, nullopt for one that does not parse.
     std::map<std::string, std::optional<MovementScript>> LoadMovementScripts();
 
-    bool AddCamera(std::string const& name);
+    enum class CameraNameStatus { Available, Invalid, InUse, Unavailable };
+    CameraNameStatus CheckCameraName(std::string const& name);
+    // An empty request uses the style name and the first free numeric suffix if needed.
+    std::optional<std::string> AddCamera(std::string name, CameraStyle style, int layer);
     bool RenameCamera(std::string const& name, std::string const& replacement);
     bool DeleteCamera(std::string const& name);
     std::optional<CameraConfig> UpdateCamera(std::string const& name, std::function<void(CameraConfig&)> const& change);

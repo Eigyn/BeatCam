@@ -166,10 +166,49 @@ namespace BeatCam {
         return scripts;
     }
 
-    bool AddCamera(std::string const& name) {
-        if (!ValidNewName(name)) return false;
-        auto const path = CameraPath(name);
-        return !Exists(path) && JsonFile::Write(path, DefaultCameraJson());
+    CameraNameStatus CheckCameraName(std::string const& name) {
+        if (!ValidNewName(name)) return CameraNameStatus::Invalid;
+        std::error_code ec;
+        auto const status = fs::symlink_status(CameraPath(name), ec);
+        if (fs::exists(status)) return CameraNameStatus::InUse;
+        if (ec && ec != std::errc::no_such_file_or_directory) {
+            ERROR("Could not check the camera directory: {}", ec.message());
+            return CameraNameStatus::Unavailable;
+        }
+        return CameraNameStatus::Available;
+    }
+
+    std::optional<std::string> AddCamera(std::string name, CameraStyle style, int layer) {
+        std::error_code ec;
+        auto const dir = CamerasDir();
+        fs::create_directories(dir, ec);
+        if (ec) {
+            ERROR("Could not create {}: {}", dir.string(), ec.message());
+            return std::nullopt;
+        }
+
+        auto const prefix = name.empty() ? [&] {
+            switch (style) {
+                case CameraStyle::Default: return "Default";
+                case CameraStyle::Side: return "Side";
+                case CameraStyle::Back: return "Back";
+                case CameraStyle::ThirdPerson: return "ThirdPerson";
+                case CameraStyle::Avatar: return "Avatar";
+            }
+            return "Camera";
+        }() : nullptr;
+        size_t suffix = 2;
+        if (prefix) name = prefix;
+        auto status = CheckCameraName(name);
+        while (prefix && status == CameraNameStatus::InUse) {
+            name = prefix + std::to_string(suffix++);
+            status = CheckCameraName(name);
+        }
+        if (status != CameraNameStatus::Available) return std::nullopt;
+
+        auto json = CameraStyleJson(style, layer);
+        if (!json || !JsonFile::Write(CameraPath(name), *json)) return std::nullopt;
+        return name;
     }
 
     bool RenameCamera(std::string const& name, std::string const& replacement) {

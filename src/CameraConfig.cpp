@@ -1,6 +1,7 @@
 #include "CameraConfig.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <format>
@@ -217,6 +218,58 @@ namespace BeatCam {
             patch(doc, "targetRot", axes[i], before.targetRot[i], after.targetRot[i]);
         }
         return JsonFile::Serialize(doc);
+    }
+
+    std::optional<std::string> CameraStyleJson(CameraStyle style, int layer) {
+        CameraConfig const defaults;
+        auto camera = defaults;
+        camera.layer = layer;
+        camera.viewRect = {0, 0, 1.f / 3, 1.f / 3};
+
+        // The Side and Back styles isolate the play area in a corner of the output.
+        if (style == CameraStyle::Side || style == CameraStyle::Back) {
+            camera.type = CameraType::Positionable;
+            camera.visible.walls = WallVisibility::Hidden;
+            camera.visible.debris = false;
+            camera.visible.ui = false;
+            camera.visible.floor = false;
+            camera.visible.cutParticles = false;
+        }
+
+        switch (style) {
+            case CameraStyle::Default: break;
+            case CameraStyle::Side:
+                camera.fov = 75;
+                camera.viewRect = {0, 0, .195f, .395f};
+                std::ranges::copy(std::array{3.f, 1.2f, 0.f}, camera.targetPos);
+                camera.targetRot[1] = -90;
+                camera.farZ = 10;
+                break;
+            case CameraStyle::Back:
+                camera.fov = 42;
+                camera.viewRect = {.8f, 0, .2f, .3f};
+                std::ranges::copy(std::array{0.f, 1.5f, -1.3f}, camera.targetPos);
+                camera.farZ = 6;
+                camera.orthographic = true;
+                break;
+            case CameraStyle::ThirdPerson:
+                camera.type = CameraType::Positionable;
+                camera.fov = 75;
+                std::ranges::copy(std::array{1.93f, 2.32f, -2.45f}, camera.targetPos);
+                std::ranges::copy(std::array{16.48f, 335.78f, .81f}, camera.targetRot);
+                break;
+            case CameraStyle::Avatar:
+                camera.fov = 75;
+                std::ranges::copy(std::array{0.f, -.1f, .5f}, camera.targetPos);
+                camera.targetRot[1] = 180;
+                camera.smoothFollow.position = 8;
+                camera.smoothFollow.rotation = 3;
+                camera.smoothFollow.rotZ = {0, 0};
+                camera.visible.avatar = AvatarVisibility::ForceVisibleInFP;
+                camera.visible.ui = false;
+                break;
+        }
+        return PatchCameraJson("{}", defaults, camera);
     }
 
     std::string DefaultCameraJson() {

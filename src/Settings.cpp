@@ -43,6 +43,7 @@
 #include "bsml/shared/BSML/Components/ExternalComponents.hpp"
 #include "bsml/shared/BSML/Components/ScrollView.hpp"
 #include "bsml/shared/BSML/Components/Settings/IncrementSetting.hpp"
+#include "bsml/shared/BSML/Components/Settings/StringSetting.hpp"
 #include "bsml/shared/BSML/Components/Settings/ToggleSetting.hpp"
 #include "UnityEngine/UI/Toggle.hpp"
 #include "bsml/shared/BSML/Components/TabSelector.hpp"
@@ -112,6 +113,34 @@ namespace BeatCam::Settings {
             {"Menu", SceneType::Menu, "Use this camera in the menus. Songs also use Menu when no other scene has cameras."},
             {"Playing", SceneType::Playing, "Use this camera during songs."},
             {"Playing 360°", SceneType::Playing360, "Use this camera during 360° and 90° songs."}};
+
+        struct StyleOption {
+            char const* label;
+            CameraStyle style;
+            float left, bottom;
+        };
+        constexpr StyleOption kStyles[]{
+            {"Default", CameraStyle::Default, .10f, .65f}, {"Side", CameraStyle::Side, .52f, .65f},
+            {"Back", CameraStyle::Back, .10f, .50f}, {"Third Person", CameraStyle::ThirdPerson, .52f, .50f},
+            {"Avatar", CameraStyle::Avatar, .31f, .35f}};
+
+        char const* CameraNameError(CameraNameStatus status) {
+            switch (status) {
+                case CameraNameStatus::Available: return "";
+                case CameraNameStatus::Invalid: return "Use a shorter name without filename symbols or a trailing period.";
+                case CameraNameStatus::InUse: return "A camera with that name already exists.";
+                case CameraNameStatus::Unavailable: return "The camera folder could not be accessed.";
+            }
+            return "";
+        }
+
+        std::string WizardName(BSML::StringSetting* field) {
+            auto const text = field->get_text();
+            if (!text) return {};
+            auto const name = static_cast<std::string>(text);
+            auto const start = name.find_first_not_of(' ');
+            return start == std::string::npos ? std::string{} : name.substr(start, name.find_last_not_of(' ') - start + 1);
+        }
 
         using SmoothFollow = decltype(CameraConfig::smoothFollow);
         struct Axis {
@@ -406,11 +435,20 @@ namespace BeatCam::Settings {
             rebuild = refresh || saved;
         }
 
-        void OpenDialog(StringW heading, StringW initial, bool input, StringW accept,
-                        std::function<bool(std::string const&)> submit) {
+        Transform* CreateDialog() {
             if (modal) Object::Destroy(modal->get_gameObject());
             modal = BSML::Lite::CreateModal(center, Vector2(0, 0), Vector2(94, 43), nullptr);
-            auto root = modal->get_transform();
+            return modal->get_transform();
+        }
+
+        void ShowDialog() {
+            modal->Show();
+            MoveCanvasesToUI();
+        }
+
+        void OpenDialog(StringW heading, StringW initial, bool input, StringW accept,
+                        std::function<bool(std::string const&)> submit) {
+            auto root = CreateDialog();
             Label(root, heading, 4, .08f, .68f, .92f, .91f);
             HMUI::InputFieldView* field = nullptr;
             if (input) {
@@ -426,8 +464,7 @@ namespace BeatCam::Settings {
                     error->set_text(field ? "Check the name or choose a different one." : "The camera could not be deleted.");
                 }
             });
-            modal->Show();
-            MoveCanvasesToUI();
+            ShowDialog();
         }
 
         // Our pages are rebuilt after their screens activate, so they need the same pass again.
@@ -437,11 +474,66 @@ namespace BeatCam::Settings {
                 if (root) Settings::MoveCanvasesToUI(root);
         }
 
-        void NameCamera(bool rename) {
+        void AddCameraWizard() {
+            auto root = CreateDialog();
+            auto nameStep = Panel(root, 0, 0, 1, 1);
+            auto styleStep = Panel(root, 0, 0, 1, 1);
+            styleStep->get_gameObject()->SetActive(false);
+
+            Label(nameStep, "Add camera · Name", 4, .08f, .82f, .92f, .96f);
+            auto nameRow = Panel(nameStep, .10f, .48f, .90f, .70f);
+            BSML::parse_and_construct("<string-setting text='Name'/>", nameRow);
+            auto field = nameRow->GetComponentInChildren<BSML::StringSetting*>(true);
+            Place(field->get_transform().cast<RectTransform>(), 0, 0, 1, 1);
+            field->text->set_richText(false);
+            field->text->set_overflowMode(TMPro::TextOverflowModes::Ellipsis);
+            field->set_text("");
+            Label(nameStep, "Leave blank to use the style name.", 3, .08f, .35f, .92f, .48f);
+            auto nameError = Label(nameStep, "", 3, .07f, .22f, .93f, .35f);
+
+            Label(styleStep, "Add camera · Style", 4, .08f, .82f, .92f, .96f);
+            auto saveError = Label(styleStep, "", 3, .07f, .22f, .93f, .35f);
+            for (auto const& option : kStyles) {
+                Button(styleStep, option.label, option.left, option.bottom, option.left + .38f, option.bottom + .14f,
+                       [this, field, saveError, style = option.style] {
+                    auto const name = WizardName(field);
+                    auto const highest = std::ranges::max_element(setup.cameras, {}, &CameraConfig::layer);
+                    int const layer = highest == setup.cameras.end() ? 1 : int(std::min(1000ll, 1ll + highest->layer));
+                    auto created = AddCamera(name, style, layer);
+                    if (!created) {
+                        auto const error = name.empty() ? "" : CameraNameError(CheckCameraName(name));
+                        saveError->set_text(*error ? error : "The camera could not be saved.");
+                        return;
+                    }
+                    modal->Hide();
+                    StopMoving();
+                    selected = std::move(*created);
+                    Report("");
+                    RefreshAll(true);
+                });
+            }
+
+            Button(root, "Cancel", .16f, .05f, .47f, .22f, [this] { modal->Hide(); });
+            Button(nameStep, "Next", .53f, .05f, .84f, .22f, [field, nameStep, styleStep, nameError, saveError] {
+                auto const name = WizardName(field);
+                auto const status = name.empty() ? CameraNameStatus::Available : CheckCameraName(name);
+                nameError->set_text(CameraNameError(status));
+                if (status != CameraNameStatus::Available) return;
+                saveError->set_text("");
+                nameStep->get_gameObject()->SetActive(false);
+                styleStep->get_gameObject()->SetActive(true);
+            });
+            Button(styleStep, "Edit name", .53f, .05f, .84f, .22f, [nameStep, styleStep] {
+                styleStep->get_gameObject()->SetActive(false);
+                nameStep->get_gameObject()->SetActive(true);
+            });
+            ShowDialog();
+        }
+
+        void RenameSelected() {
             auto const oldName = selected;
-            OpenDialog(rename ? "Rename camera" : "Add camera", rename ? oldName : "", true, rename ? "Rename" : "Add",
-                       [this, rename, oldName](auto const& name) {
-                if (!(rename ? RenameCamera(oldName, name) : AddCamera(name))) return false;
+            OpenDialog("Rename camera", oldName, true, "Rename", [this, oldName](auto const& name) {
+                if (!RenameCamera(oldName, name)) return false;
                 selected = name;
                 Report("");
                 RefreshAll(true);
@@ -491,8 +583,8 @@ namespace BeatCam::Settings {
                 list->tableView->SelectCellWithIdx(index, false);
                 list->tableView->ScrollToCellWithIdx(index, HMUI::TableView::ScrollPositionType::Center, false);
             }
-            Hint(Button(root, "Add", .69f, .69f, .99f, .83f, [this] { NameCamera(false); }), "Create a new camera.");
-            auto rename = Button(root, "Rename", .69f, .52f, .99f, .66f, [this] { NameCamera(true); });
+            Hint(Button(root, "Add", .69f, .69f, .99f, .83f, [this] { AddCameraWizard(); }), "Create a new camera.");
+            auto rename = Button(root, "Rename", .69f, .52f, .99f, .66f, [this] { RenameSelected(); });
             rename->set_interactable(hasCamera);
             Hint(rename, "Rename the selected camera. Its scenes keep it.");
             auto remove = Button(root, "Delete", .69f, .35f, .99f, .49f, [this] { DeleteSelected(); });

@@ -8,6 +8,7 @@ BeatCam ports logic from [CS_BeatSaber_Camera2](https://github.com/kinsi55/CS_Be
 |---|---|---|
 | `Behaviours/Cam.cs` (`Init`, `CameraBehavioursToDestroy`, `UpdateRenderTextureAndView`) | `src/SpectatorCamera.cpp` (`CloneHeadCamera`, `CreateTexture`) | Cloning the main camera, removing its children and the components that make it follow the HMD, switching the clone to a mono RenderTexture camera, and sizing each camera's texture from its view rect |
 | `Configuration/CameraSettings.cs`, `Configuration/CameraBoundsConfig.cs`, `Utils/JsonConverters.cs` | `include/CameraConfig.hpp`, `src/CameraConfig.cpp` | Camera JSON fields, defaults and enum/bool handling, and the `min:max` bounds format |
+| `UI/SpaghettiUI.cs` (camera template settings) | `src/CameraConfig.cpp` (`CameraStyleJson`) | Starting pose, output framing, and visibility settings for the Side, Back, Third Person, and Avatar styles |
 | `Configuration/CameraSettings.cs` (`ApplyLayerBitmask`), `Utils/VisibilityMasks.cs` | `include/CullingMask.hpp` | Game layer numbers and the culling-mask builder |
 | `Configuration/SceneSettings.cs`, `Managers/ScenesManager.cs` | `include/Scenes.hpp`, `src/Scenes.cpp` | Scene names and the camera-per-scene selection |
 | `Configuration/MovementScript.cs`, `Middlewares/MovementScriptProcessor.cs`, `Utils/Easings.cs` | `include/MovementScript.hpp`, `src/MovementScript.cpp`, `src/SpectatorCamera.cpp` | Movement script format, CameraPlus conversion, keyframe playback and easing |
