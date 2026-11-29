@@ -126,6 +126,8 @@ namespace BeatCam {
         SpectatorState output;
         std::optional<View> selected;
         std::unique_ptr<PreviewScreen> selectedScreen;
+        bool showingOutput = false;  // selectedScreen shows every camera (allViews), not the selected one
+        std::vector<View> allViews;
         std::unique_ptr<WorldCamGizmo> gizmo;
         std::function<void(Pose)> onRelease;
         float elapsed = 0;
@@ -508,9 +510,44 @@ namespace BeatCam {
             return view;
         }
 
+        void ReleaseAllViews(MenuPreviewState& state) {
+            for (auto& v : state.allViews) v.Release();
+            state.allViews.clear();
+        }
+
+        // The settings preview showing every camera of the setup, whatever its scene, stacked by
+        // layer with each one's area outlined and named, instead of the selected camera (which
+        // stays set up for its handle and settings). Small views, rendered only while shown.
+        void ShowOutputOnPreview(MenuPreviewState& state, CameraSetup const& setup) {
+            if (!state.showingOutput || !state.selectedScreen) return;
+            // Rebuilt cameras keep their smoothing, so a settings change doesn't snap a view to the head.
+            std::unordered_map<std::string, std::pair<Vector3, Quaternion>> smoothing;
+            for (auto const& v : state.allViews)
+                if (v.smoothReady) smoothing.emplace(v.config.name, std::pair{v.smoothPos, v.smoothRot});
+            ReleaseAllViews(state);
+            auto const config = LoadConfig();
+            int const width = 640, height = std::max(16, 640 * config.height / config.width);
+            auto cameras = setup.cameras;
+            std::ranges::stable_sort(cameras, {}, &CameraConfig::layer);
+            std::vector<PreviewLayer> layers;
+            for (auto const& camera : cameras) {
+                auto& view = state.allViews.emplace_back(CreateMenuView(state.main.ptr(), camera, TextureRect(camera, width, height), false));
+                if (auto it = smoothing.find(camera.name); it != smoothing.end()) {
+                    view.smoothReady = true;
+                    std::tie(view.smoothPos, view.smoothRot) = it->second;
+                }
+                RenderNow(state.output, view);
+                bool const selected = state.selected && state.selected->config.name == camera.name;
+                layers.push_back({view.texture.ptr(), view.layer, camera.name, selected});
+            }
+            state.selectedScreen->SetLayers(layers, width, height);
+        }
+
         void ClearSelected(MenuPreviewState& state) {
             state.gizmo.reset();
             state.onRelease = {};
+            state.showingOutput = false;
+            ReleaseAllViews(state);
             state.selectedScreen.reset();
             if (state.selected) state.selected->Release();
             state.selected.reset();
@@ -589,6 +626,7 @@ namespace BeatCam {
             }
             // Right away, so recordings never flash the game's view while cameras are rebuilt.
             ShowMenuCapture(output);
+            ShowOutputOnPreview(*state, setup);  // a camera changed
             if (output.views.empty()) XrCapture::Stop();
             if (config.preview != PreviewVisibility::Hidden) output.outputPreview = ShowOutput(output, false);
         });
@@ -666,7 +704,7 @@ namespace BeatCam {
         });
     }
 
-    void OpenCameraPreview(Transform* parent, CameraConfig const& camera) {
+    void OpenCameraPreview(Transform* parent, CameraConfig const& camera, bool showAll) {
         Guard("Opening the BeatCam camera preview", [&] {
             auto state = GetMenuPreview();
             if (!state) return;
@@ -680,7 +718,9 @@ namespace BeatCam {
             auto const at = parent->get_position();
             INFO("Settings preview screen is {:.2f} m from the head before moving {:.2f} m closer",
                  std::sqrt((at.x - head.x) * (at.x - head.x) + (at.z - head.z) * (at.z - head.z)), kPreviewForward);
-            state->selectedScreen->SetTexture(state->selected->texture.ptr());
+            state->showingOutput = showAll;
+            if (showAll) ShowOutputOnPreview(*state, LoadCameraSetup());
+            else state->selectedScreen->SetTexture(state->selected->texture.ptr());
             state->selectedScreen->FaceViewer(state->main->get_transform()->get_position());
         });
     }
@@ -704,7 +744,7 @@ namespace BeatCam {
             ConfigureCamera(view.camera.ptr(), camera, state.main.ptr(), view.texture.ptr());
             if (resized) {
                 RenderNow(state.output, view);
-                state.selectedScreen->SetTexture(view.texture.ptr());
+                if (!state.showingOutput) state.selectedScreen->SetTexture(view.texture.ptr());
             }
             if (state.gizmo) state.gizmo->SetPose(ConfiguredPose(camera));
         });
@@ -767,8 +807,9 @@ namespace BeatCam {
                 if (change != WorldCamGizmo::Change::Idle) {
                     auto const pose = state->gizmo->Pose();
                     SetViewPose(*state->selected, pose);
-                    for (auto& view : state->output.views)
-                        if (view.config.name == state->selected->config.name) SetViewPose(view, pose);
+                    for (auto* views : {&state->output.views, &state->allViews})
+                        for (auto& view : *views)
+                            if (view.config.name == state->selected->config.name) SetViewPose(view, pose);
                     if (change == WorldCamGizmo::Change::Released && state->onRelease) {
                         auto callback = state->onRelease;
                         callback(pose);
@@ -794,7 +835,11 @@ namespace BeatCam {
             ShowMenuCapture(output);
             if (state->selected) {
                 state->selectedScreen->FaceViewer(state->main->get_transform()->get_position());
-                render(*state->selected);
+                if (state->showingOutput) {
+                    for (auto& view : state->allViews) render(view);
+                } else {
+                    render(*state->selected);
+                }
             }
         });
     }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <span>
+#include <string>
 
 #include "RenderBridge.hpp"
 #include "UnityEngine/GameObject.hpp"
@@ -12,6 +13,10 @@ namespace BeatCam {
     struct PreviewLayer {
         UnityEngine::Texture* texture;
         FrameLayer rect;
+        // Set: the camera's area gets an outline and this label, drawn over every layer, so a
+        // covered camera still shows where it sits. highlight: the selected camera's colour.
+        std::string name = {};
+        bool highlight = false;
     };
 
     // Displays a texture or a back-to-front composition on an HMD-only surface.

@@ -21,7 +21,8 @@ namespace BeatCam {
     // When a menu scene turns active: after a level the level's camera is briefly still the main
     // one, so the menu cameras start once the menu's own camera takes over.
     void RestoreMenuOutputWhenReady();
-    void OpenCameraPreview(UnityEngine::Transform* parent, CameraConfig const& camera);
+    // showAll: show every menu camera stacked by layer (as recorded) instead of this one.
+    void OpenCameraPreview(UnityEngine::Transform* parent, CameraConfig const& camera, bool showAll = false);
     void UpdateCameraPreview(CameraConfig const& camera);
     void CloseCameraPreview();
     void StopMenuPreviews();

@@ -39,6 +39,7 @@
 #include "UnityEngine/UI/LayoutElement.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
 #include "bsml/shared/BSML.hpp"
+#include "bsml/shared/BSML/Components/Backgroundable.hpp"
 #include "bsml/shared/BSML/Components/ExternalComponents.hpp"
 #include "bsml/shared/BSML/Components/ScrollView.hpp"
 #include "bsml/shared/BSML/Components/Settings/IncrementSetting.hpp"
@@ -196,6 +197,9 @@ namespace BeatCam::Settings {
             return rect;
         }
 
+        // How far the sub tabs sit above the top of their page, closer to the page tabs.
+        constexpr float kSubTabRaise = 2.5f;
+
         // A thinner row of tabs along the top of parent.
         void SubTabBar(RectTransform* parent, std::vector<std::string_view> names, float height, int selected,
                        std::function<void(int)> onSelect) {
@@ -205,10 +209,12 @@ namespace BeatCam::Settings {
             rect->set_anchorMin(Vector2(.03f, 1));
             rect->set_anchorMax(Vector2(.97f, 1));
             rect->set_pivot(Vector2(.5f, 1));
-            rect->set_anchoredPosition(Vector2(0, 0));
+            rect->set_anchoredPosition(Vector2(0, kSubTabRaise));
             rect->set_sizeDelta(Vector2(0, height));
             FitCells(control, Vector2(parent->get_rect().get_width() * .94f, height), 3.2f);
             control->SelectCellWithNumber(selected);
+            // A panel behind the row sets it apart from the settings below.
+            control->get_gameObject()->AddComponent<BSML::Backgroundable*>()->ApplyBackground("round-rect-panel");
         }
 
         UI::Button* Button(Transform* parent, StringW text, float x0, float y0, float x1, float y1,
@@ -293,9 +299,12 @@ namespace BeatCam::Settings {
         Transform* center;
         SafePtrUnity<HMUI::ViewController> cameraListView;
         SafePtrUnity<HMUI::ViewController> previewView;
+        SafePtrUnity<HMUI::FlowCoordinator> flow;  // for the title bar
         SafePtrUnity<BSML::TabSelector> tabs;
         SafePtrUnity<GameObject> centerContent, cameraListPanel, previewPanel;
         SafePtrUnity<HMUI::CurvedTextMeshPro> statusText;
+        SafePtrUnity<HMUI::CurvedTextMeshPro> layerText;  // the camera list's layer value
+        bool showAllCameras = false;                       // the preview shows every camera, not the selected one
         SafePtrUnity<BSML::ModalView> modal;
         CameraSetup setup;
         Config config;
@@ -348,6 +357,7 @@ namespace BeatCam::Settings {
             StopMoving();
             selected = name;
             Report("");
+            ShowLayer();
             rebuildPreview = true;
             if (page == Page::Cameras || page == Page::Scenes) rebuild = true;
         }
@@ -455,7 +465,12 @@ namespace BeatCam::Settings {
             RemovePanel(cameraListPanel);
             auto root = Panel(cameraListView->get_transform(), .05f, .10f, .95f, .88f);
             cameraListPanel = root->get_gameObject();
-            auto listArea = Panel(root, .02f, .03f, .66f, .87f);
+            Hint(Button(root, showAllCameras ? "Show selected camera" : "Show all cameras", .02f, .86f, .66f, .99f, [this] {
+                showAllCameras = !showAllCameras;
+                rebuildPreview = rebuildList = true;  // the list relabels this button
+            }), showAllCameras ? "Show only the camera selected in the list."
+                               : "Show every camera, whatever its scene, stacked by layer with its area outlined and named.");
+            auto listArea = Panel(root, .02f, .03f, .66f, .82f);
             auto size = listArea->get_rect();
             auto list = BSML::Lite::CreateScrollableList(listArea, Vector2(0, 0),
                 Vector2(size.get_width(), size.get_height()), [this](int index) {
@@ -483,6 +498,25 @@ namespace BeatCam::Settings {
             auto remove = Button(root, "Delete", .69f, .35f, .99f, .49f, [this] { DeleteSelected(); });
             remove->set_interactable(hasCamera);
             Hint(remove, "Delete the selected camera and remove it from every scene.");
+
+            // The selected camera's output layer, next to the list it orders.
+            std::string const layerHint = "Stacking order in the video. Higher layers draw on top of lower ones.";
+            Hint(Label(root, "Layer", 3.2f, .69f, .22f, .99f, .32f), layerHint);
+            for (int step : {-1, 1}) {
+                auto button = Button(root, step < 0 ? "-" : "+", step < 0 ? .69f : .89f, .06f, step < 0 ? .79f : .99f, .20f, [this, step] {
+                    if (auto camera = CurrentCamera()) ChangeCamera([layer = std::clamp(camera->layer + step, -1000, 1000)](CameraConfig& c) { c.layer = layer; });
+                    ShowLayer();
+                });
+                button->set_interactable(hasCamera);
+                Hint(button, layerHint);
+            }
+            layerText = Label(root, "", 3.6f, .79f, .06f, .89f, .20f);
+            ShowLayer();
+        }
+
+        void ShowLayer() {
+            auto camera = CurrentCamera();
+            if (layerText) layerText->set_text(camera ? std::to_string(camera->layer) : "-");
         }
 
         // Left screen: stays open on every page until the flow is left.
@@ -493,8 +527,12 @@ namespace BeatCam::Settings {
             RemovePanel(previewPanel);
             auto root = Panel(previewView->get_transform(), -.06f, .03f, 1.06f, .97f);
             previewPanel = root->get_gameObject();
-            if (auto camera = CurrentCamera()) OpenCameraPreview(root, *camera);
+            auto camera = CurrentCamera();
+            if (camera) OpenCameraPreview(root, *camera, showAllCameras);
             else Label(root, "No camera selected", 3.6f, .1f, .4f, .9f, .6f);
+            // The title bar names what the preview shows.
+            if (flow) flow->SetTitle(showAllCameras ? "BeatCam - All cameras" : camera ? "BeatCam - " + camera->name : "BeatCam",
+                                     HMUI::ViewController::AnimationType::None);
         }
 
         // Smooth-follow limits. The far end of a slider means no limit (Camera2 writes Infinity).
@@ -581,8 +619,6 @@ namespace BeatCam::Settings {
                     choose("Far clip (m)", "Anything farther than this is not drawn.", std::move(farNames), far, [](auto& c, size_t i) {
                         if (i < std::size(distances)) c.farZ = distances[i];
                     });
-                    number("Output layer", "Stacking order in the video. Higher layers draw on top of lower ones.",
-                           camera->layer, 1, -1000, 1000, [](auto& c, auto v) { c.layer = int(v); });
                     break;
                 }
                 case CameraTab::Placement: {
@@ -900,7 +936,7 @@ namespace BeatCam::Settings {
                     rebuild = true;
                 });
                 area = Panel(body, 0, 0, 1, 1);
-                area->set_offsetMax(Vector2(0, -(height + 1.5f)));
+                area->set_offsetMax(Vector2(0, -(height + 1.5f - kSubTabRaise)));
             }
             auto rows = SettingsRows(area);
             switch (page) {
@@ -956,6 +992,7 @@ namespace BeatCam {
             auto cameraList = BSML::Helpers::CreateViewController();
             auto preview = BSML::Helpers::CreateViewController();
             view->menu = new Settings::Menu{view->get_transform(), cameraList, preview};
+            view->menu->flow = this;
             // Preview on the left, cameras on the right; both stay up on every page.
             ProvideInitialViewControllers(view, preview, cameraList, nullptr, nullptr);
         }

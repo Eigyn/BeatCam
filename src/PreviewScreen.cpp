@@ -3,12 +3,16 @@
 #include <algorithm>
 
 #include "CullingMask.hpp"
+#include "TMPro/TextAlignmentOptions.hpp"
+#include "TMPro/TextMeshProUGUI.hpp"
+#include "bsml/shared/Helpers/getters.hpp"
 #include "UnityEngine/Canvas.hpp"
 #include "UnityEngine/Color.hpp"
 #include "UnityEngine/Rect.hpp"
 #include "UnityEngine/RectTransform.hpp"
 #include "UnityEngine/RenderMode.hpp"
 #include "UnityEngine/UI/AspectRatioFitter.hpp"
+#include "UnityEngine/UI/Image.hpp"
 #include "UnityEngine/UI/RawImage.hpp"
 #include "UnityEngine/Vector2.hpp"
 
@@ -36,6 +40,63 @@ namespace BeatCam {
             image->set_color(color);
             image->set_uvRect(uv);
             image->set_raycastTarget(false);
+        }
+
+        // A thin line along each edge of area: just outside it, or just inside (a camera's area
+        // within the frame, so neighbours and the frame don't cover it).
+        void AddFrame(Transform* area, Color color = Color(1, 1, 1, .5f), bool inside = false) {
+            constexpr float t = .4f;  // canvas units
+            struct Edge {
+                Vector2 anchorMin, anchorMax, offsetMin, offsetMax;
+            };
+            Edge const outer[]{
+                {Vector2(0, 1), Vector2(1, 1), Vector2(-t, 0), Vector2(t, t)},    // top
+                {Vector2(0, 0), Vector2(1, 0), Vector2(-t, -t), Vector2(t, 0)},   // bottom
+                {Vector2(0, 0), Vector2(0, 1), Vector2(-t, 0), Vector2(0, 0)},    // left
+                {Vector2(1, 0), Vector2(1, 1), Vector2(0, 0), Vector2(t, 0)},     // right
+            };
+            Edge const inner[]{
+                {Vector2(0, 1), Vector2(1, 1), Vector2(0, -t), Vector2(0, 0)},
+                {Vector2(0, 0), Vector2(1, 0), Vector2(0, 0), Vector2(0, t)},
+                {Vector2(0, 0), Vector2(0, 1), Vector2(0, 0), Vector2(t, 0)},
+                {Vector2(1, 0), Vector2(1, 1), Vector2(-t, 0), Vector2(0, 0)},
+            };
+            for (auto const& e : inside ? inner : outer) {
+                auto rect = NewRect("BeatCam Preview Edge", area);
+                rect->set_anchorMin(e.anchorMin);
+                rect->set_anchorMax(e.anchorMax);
+                rect->set_offsetMin(e.offsetMin);
+                rect->set_offsetMax(e.offsetMax);
+                auto image = rect->get_gameObject()->AddComponent<UI::Image*>();
+                image->set_color(color);
+                image->set_raycastTarget(false);
+            }
+        }
+
+        // A camera's outline and name over its part of the frame.
+        void AddCameraOutline(Transform* frame, Rect area, std::string const& name, bool highlight) {
+            Color const color = highlight ? Color(0, .75f, 1, 1) : Color(1, 1, 1, .6f);
+            auto rect = NewRect("BeatCam Preview Camera", frame);
+            rect->set_anchorMin(Vector2(area.x, area.y));
+            rect->set_anchorMax(Vector2(area.x + area.width, area.y + area.height));
+            rect->set_offsetMin(Vector2(0, 0));
+            rect->set_offsetMax(Vector2(0, 0));
+            AddFrame(rect, color, true);
+            // Flat text: the menu's curved text bends onto the panel's surface, which drops the
+            // preview's pull toward the viewer and leaves the label far from its outline.
+            auto labelRect = NewRect("BeatCam Preview Camera Name", rect);
+            labelRect->set_anchorMin(Vector2(0, 0));
+            labelRect->set_anchorMax(Vector2(1, 1));
+            labelRect->set_offsetMin(Vector2(1, 1));
+            labelRect->set_offsetMax(Vector2(-1, -.6f));
+            auto label = labelRect->get_gameObject()->AddComponent<TMPro::TextMeshProUGUI*>();
+            label->set_font(BSML::Helpers::GetMainTextFont());
+            label->set_fontSharedMaterial(BSML::Helpers::GetMainUIFontMaterial());
+            label->set_fontSize(2.6f);
+            label->set_text(name);
+            label->set_alignment(TMPro::TextAlignmentOptions::TopLeft);
+            label->set_color(color);
+            label->set_raycastTarget(false);
         }
     }
 
@@ -97,6 +158,7 @@ namespace BeatCam {
         Rect const whole(0, 0, 1, 1);
         AddImage(frame, nullptr, Color(0, 0, 0, 1), whole, whole);
         AddImage(frame, texture, Color(1, 1, 1, 1), whole, whole);
+        AddFrame(frame);
     }
 
     void PreviewScreen::ClearImages() {
@@ -110,9 +172,15 @@ namespace BeatCam {
 
     void PreviewScreen::SetLayers(std::span<PreviewLayer const> layers, int width, int height) {
         ClearImages();
-        auto parent = screen->get_transform();
+        // The output's shape inside the screen, which on a menu panel has another shape.
+        auto parent = NewRect("BeatCam Preview Frame", screen->get_transform());
+        auto aspect = parent->get_gameObject()->AddComponent<UI::AspectRatioFitter*>();
+        aspect->set_aspectRatio(float(width) / height);
+        aspect->set_aspectMode(UI::AspectRatioFitter::AspectMode::FitInParent);
+        AddFrame(parent);
         Rect const whole(0, 0, 1, 1);
         AddImage(parent, nullptr, Color(0, 0, 0, 1), whole, whole);
+        std::vector<std::pair<Rect, PreviewLayer const*>> outlined;
         for (auto const& layer : layers) {
             auto const& r = layer.rect;
             float const x0 = std::clamp(float(r.x), 0.0f, float(width));
@@ -123,6 +191,9 @@ namespace BeatCam {
             Rect const area(x0 / width, y0 / height, (x1 - x0) / width, (y1 - y0) / height);
             Rect const uv((x0 - r.x) / r.width, (y0 - r.y) / r.height, (x1 - x0) / r.width, (y1 - y0) / r.height);
             AddImage(parent, layer.texture, Color(1, 1, 1, 1), area, uv);
+            if (!layer.name.empty()) outlined.emplace_back(area, &layer);
         }
+        // Over every picture, so a covered camera still shows where it sits.
+        for (auto const& [area, layer] : outlined) AddCameraOutline(parent, area, layer->name, layer->highlight);
     }
 }
