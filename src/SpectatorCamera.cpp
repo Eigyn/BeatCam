@@ -391,8 +391,10 @@ namespace BeatCam {
             auto screen = std::make_unique<PreviewScreen>(nullptr);
             float const aspect = float(s.config.width) / s.config.height;
             float const width = inSong ? 1.15f : 1.35f;
-            screen->PlaceInWorld(inSong ? Vector3(2.15f, 1.62f, 3.5f) : Vector3(2.1f, 1.85f, 3.1f),
-                                 Quaternion::Euler(0, inSong ? 25 : 30, 0), width, width / aspect);
+            // Menu: above and left of the leaderboard, so it covers none of its buttons, and tilted
+            // down toward the player.
+            screen->PlaceInWorld(inSong ? Vector3(2.15f, 1.62f, 3.5f) : Vector3(1.65f, 2.65f, 3.3f),
+                                 Quaternion::Euler(inSong ? 0 : -12, inSong ? 25 : 27, 0), width, width / aspect);
             std::vector<PreviewLayer> layers;
             for (auto v : ByLayer(s.views)) layers.push_back({v->texture.ptr(), v->layer});
             screen->SetLayers(layers, s.config.width, s.config.height, PortraitGuides(s.config));
