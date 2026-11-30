@@ -38,6 +38,7 @@
 #include "GlobalNamespace/PlayerDataModel.hpp"
 #include "GlobalNamespace/RecordingToolManager.hpp"
 #include "GlobalNamespace/SimpleLevelStarter.hpp"
+#include "GlobalNamespace/SongPreviewPlayer.hpp"
 #include "GlobalNamespace/StandardLevelScenesTransitionSetupDataSO.hpp"
 #include "GlobalNamespace/VRController.hpp"
 #include "HMUI/ViewController.hpp"
@@ -1038,6 +1039,7 @@ namespace BeatCam::Studio {
                 if (menuFloor) menuFloor->SetActive(true);
                 // Leaving the level's scenes leaves the view faded out, as after a song (Qounters++ fades in here too).
                 if (auto fade = Object::FindObjectOfType<FadeInOutController*>()) fade->FadeIn();
+                if (auto music = Object::FindObjectOfType<SongPreviewPlayer*>()) music->CrossfadeToDefault();
             });
             state = State::Closed;
             INFO("Studio closed");
