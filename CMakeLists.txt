@@ -3,6 +3,8 @@ include(qpm_defines.cmake)
 # MediaCodec input surfaces need API 26; the Quest's minimum is 29.
 set(ANDROID_PLATFORM 29)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/qpm.json" package_config)
+# Re-run CMake when qpm.json changes, so a version bump reaches the menu label without a clean build.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/qpm.json")
 string(JSON MOD_VERSION GET "${package_config}" info version)
 
 cmake_minimum_required(VERSION 3.22)
