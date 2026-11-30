@@ -25,6 +25,8 @@
 #include "HMUI/TextSegmentedControlCell.hpp"
 #include "HMUI/ViewController.hpp"
 #include "SpectatorCamera.hpp"
+#include "Studio.hpp"
+#include "UiKit.hpp"
 #include "XrCapture.hpp"
 #include "System/Action_2.hpp"
 #include "TMPro/TextAlignmentOptions.hpp"
@@ -84,9 +86,11 @@ DEFINE_TYPE(BeatCam, SettingsFlow);
 using namespace UnityEngine;
 
 namespace BeatCam::Settings {
+    using namespace Ui;
+
     namespace {
         enum class Page { Cameras, Scenes, Canvas, Recording, Scripts };
-        enum class CameraTab { General, Placement, Visibility, Smoothing, Movement, Display };
+        enum class CameraTab { General, Placement, Visibility, Smoothing, Display };
         enum class SceneTab { Scenes, Custom };
         enum class RecordingTab { Video, Audio, Preview };
 
@@ -103,8 +107,8 @@ namespace BeatCam::Settings {
         std::vector<std::string_view> SubTabs(Page page, bool display) {
             switch (page) {
                 case Page::Cameras:
-                    if (display) return {"General", "Placement", "Visibility", "Smoothing", "Movement", "Display"};
-                    return {"General", "Placement", "Visibility", "Smoothing", "Movement"};
+                    if (display) return {"General", "Placement", "Visibility", "Smoothing", "Display"};
+                    return {"General", "Placement", "Visibility", "Smoothing"};
                 case Page::Scenes: return {"Scenes", "Custom scenes"};
                 case Page::Recording: return {"Video", "Audio", "Preview"};
                 case Page::Canvas:
@@ -220,21 +224,6 @@ namespace BeatCam::Settings {
             INFO("Settings tabs use a {:.1f} × {:.1f} rect", size.x, size.y);
         }
 
-        void Place(RectTransform* rect, float x0, float y0, float x1, float y1) {
-            rect->set_anchorMin(Vector2(x0, y0));
-            rect->set_anchorMax(Vector2(x1, y1));
-            rect->set_offsetMin(Vector2(0, 0));
-            rect->set_offsetMax(Vector2(0, 0));
-        }
-
-        RectTransform* Panel(Transform* parent, float x0, float y0, float x1, float y1) {
-            auto go = GameObject::New_ctor("BeatCam Panel", ArrayW<System::Type*>({static_cast<System::Type*>(csTypeOf(RectTransform*))}));
-            auto rect = go->GetComponent<RectTransform*>();
-            rect->SetParent(parent, false);
-            Place(rect, x0, y0, x1, y1);
-            return rect;
-        }
-
         // How far the sub tabs sit above the top of their page, closer to the page tabs.
         constexpr float kSubTabRaise = 2.5f;
 
@@ -253,75 +242,6 @@ namespace BeatCam::Settings {
             control->SelectCellWithNumber(selected);
             // A panel behind the row sets it apart from the settings below.
             control->get_gameObject()->AddComponent<BSML::Backgroundable*>()->ApplyBackground("round-rect-panel");
-        }
-
-        UI::Button* Button(Transform* parent, StringW text, float x0, float y0, float x1, float y1,
-                           std::function<void()> onClick) {
-            auto button = BSML::Lite::CreateUIButton(parent, text, std::move(onClick));
-            if (auto fitter = button->GetComponent<UI::ContentSizeFitter*>()) fitter->set_enabled(false);
-            Place(button->get_transform().cast<RectTransform>(), x0, y0, x1, y1);
-            return button;
-        }
-
-        // A pointer hover tooltip explaining a setting.
-        void Hint(Component* setting, std::string const& text) {
-            BSML::Lite::AddHoverHint(setting->get_gameObject(), text);
-        }
-
-        void RowButton(GameObject* rows, StringW text, std::string const& hint, std::function<void()> onClick) {
-            auto button = BSML::Lite::CreateUIButton(rows, text, std::move(onClick));
-            button->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_preferredHeight(7);
-            Hint(button, hint);
-        }
-
-        HMUI::CurvedTextMeshPro* Label(Transform* parent, StringW value, float size, float x0, float y0, float x1, float y1) {
-            auto text = BSML::Lite::CreateText(parent, value, TMPro::FontStyles::Normal, size);
-            Place(text->get_rectTransform().ptr(), x0, y0, x1, y1);
-            text->set_alignment(TMPro::TextAlignmentOptions::Center);
-            text->set_overflowMode(TMPro::TextOverflowModes::Ellipsis);
-            text->set_richText(false);
-            text->set_raycastTarget(false);
-            return text;
-        }
-
-        void RowText(GameObject* container, StringW value) {
-            auto text = BSML::Lite::CreateText(container, value, TMPro::FontStyles::Normal, 3.1f);
-            text->set_richText(false);
-            auto layout = text->get_gameObject()->AddComponent<UI::LayoutElement*>();
-            layout->set_preferredHeight(7);
-        }
-
-        GameObject* SettingsRows(Transform* parent) {
-            auto rows = BSML::Lite::CreateScrollView(parent);
-            auto scroller = rows->GetComponent<BSML::ExternalComponents*>()->Get<BSML::ScrollView*>();
-            Place(scroller->get_transform().cast<RectTransform>(), 0, 0, 1, 1);
-            scroller->ScrollTo(0, false);
-            auto layout = rows->GetComponent<UI::VerticalLayoutGroup*>();
-            layout->set_childAlignment(TextAnchor::UpperCenter);
-            layout->set_childControlHeight(true);
-            layout->set_childForceExpandHeight(false);
-            layout->set_spacing(1);
-            return layout->get_gameObject();
-        }
-
-        void RemovePanel(SafePtrUnity<GameObject>& panel) {
-            if (!panel) return;
-            panel->SetActive(false);
-            Object::Destroy(panel.ptr());
-            panel.clear();
-        }
-
-        void Choice(Transform* parent, StringW label, std::string const& hint, std::vector<std::string> options, size_t current,
-                    std::function<void(size_t)> onPick) {
-            if (options.empty()) return;
-            auto values = std::make_shared<std::vector<std::string>>(std::move(options));
-            std::vector<std::string_view> labels(values->begin(), values->end());
-            auto dropdown = BSML::Lite::CreateDropdown(parent, label, labels[std::min(current, labels.size() - 1)], labels,
-                                                       [values, onPick = std::move(onPick)](StringW item) {
-                auto it = std::ranges::find(*values, static_cast<std::string>(item));
-                if (it != values->end()) onPick(size_t(it - values->begin()));
-            });
-            Hint(dropdown, hint);
         }
 
         void SavePose(CameraConfig& camera, Pose pose) {
@@ -352,7 +272,6 @@ namespace BeatCam::Settings {
         SafePtrUnity<BSML::ModalView> modal;
         CameraSetup setup;
         Config config;
-        std::map<std::string, std::optional<MovementScript>> scripts;
         Vector2 tabSize = Vector2(100, 8);
         Page page = Page::Cameras;
         std::array<int, 5> subTab{};
@@ -383,7 +302,6 @@ namespace BeatCam::Settings {
             };
             auto const before = names(setup);
             setup = LoadCameraSetup();
-            scripts = LoadMovementScripts();
             // Camera files added or removed outside the menu: the list's rows would pick by old positions.
             if (names(setup) != before) rebuildList = rebuildPreview = true;
             if (!CurrentCamera()) {
@@ -417,7 +335,6 @@ namespace BeatCam::Settings {
         }
 
         bool OnDisplayTab() const { return page == Page::Cameras && CameraTab(subTab[int(Page::Cameras)]) == CameraTab::Display; }
-
         void ShowTitle() {
             auto camera = CurrentCamera();
             if (flow) flow->SetTitle(camera ? "BeatCam - " + camera->name : "BeatCam", HMUI::ViewController::AnimationType::None);
@@ -688,28 +605,14 @@ namespace BeatCam::Settings {
                 OpenPage(Page::Cameras, int(CameraTab::Display));
             });
             Hint(moveDisplay, "Set where the selected camera's picture sits on the canvas and how big it is.");
-            auto listArea = Panel(root, .02f, .03f, .66f, .82f);
-            auto size = listArea->get_rect();
-            auto list = BSML::Lite::CreateScrollableList(listArea, Vector2(0, 0),
-                Vector2(size.get_width(), size.get_height()), [this](int index) {
-                if (index >= 0 && size_t(index) < setup.cameras.size()) Select(setup.cameras[index].name);
-            });
-            auto column = list->get_transform()->get_parent().cast<RectTransform>();
-            if (auto fitter = column->GetComponent<UI::ContentSizeFitter*>()) fitter->set_enabled(false);
-            Place(column, 0, 0, 1, 1);
-            list->set_listStyle(BSML::CustomListTableData::ListStyle::Simple);
-            list->expandCell = true;
-            list->cellSize = 8;
-            for (auto const& camera : setup.cameras) list->data->Add(BSML::CustomCellInfo::construct(camera.name));
-            list->tableView->ReloadData();
+            std::vector<std::string> names;
+            for (auto const& camera : setup.cameras) names.push_back(camera.name);
             auto const picked = std::ranges::find(setup.cameras, selected, &CameraConfig::name);
             bool const hasCamera = picked != setup.cameras.end();
+            List(Panel(root, .02f, .03f, .66f, .82f), names, hasCamera ? int(picked - setup.cameras.begin()) : -1, [this](int index) {
+                if (index >= 0 && size_t(index) < setup.cameras.size()) Select(setup.cameras[index].name);
+            });
             moveDisplay->set_interactable(hasCamera);
-            if (hasCamera) {
-                int const index = int(picked - setup.cameras.begin());
-                list->tableView->SelectCellWithIdx(index, false);
-                list->tableView->ScrollToCellWithIdx(index, HMUI::TableView::ScrollPositionType::Center, false);
-            }
             Hint(Button(root, "Add", .69f, .69f, .99f, .83f, [this] { AddCameraWizard(); }), "Create a new camera.");
             auto rename = Button(root, "Rename", .69f, .52f, .99f, .66f, [this] { RenameSelected(); });
             rename->set_interactable(hasCamera);
@@ -875,6 +778,11 @@ namespace BeatCam::Settings {
                     for (int i = 0; i < 3; ++i)
                         number(rotations[i], std::format("{}, in degrees.", turns[i]),
                                camera->targetRot[i], 1, -360, 360, [i](auto& c, auto v) { c.targetRot[i] = v; });
+                    // Scripts are assigned in the movement script studio; how their keyframes relate to
+                    // this placement belongs to the camera.
+                    if (!firstPerson)
+                        toggle("From origin", "On: movement script positions are world positions (turning with the track on 360° levels with Follow 360). Off: they add to this placement.",
+                               camera->movement.fromOrigin, [](auto& c, auto v) { c.movement.fromOrigin = v; });
                     break;
                 }
                 case CameraTab::Display: {
@@ -946,26 +854,6 @@ namespace BeatCam::Settings {
                            camera->smoothFollow.pivotingOffset, [](auto& c, auto v) { c.smoothFollow.pivotingOffset = v; });
                     if (firstPerson) LimitRows(rows, *camera);
                     break;
-                case CameraTab::Movement: {
-                    if (firstPerson) RowText(rows, "Movement scripts only move positionable cameras.");
-                    toggle("From origin", "On: script positions are world positions (turning with the track on 360° levels with Follow 360). Off: they add to the camera's own position.",
-                           camera->movement.fromOrigin, [](auto& c, auto v) { c.movement.fromOrigin = v; });
-                    std::vector<std::string> names;
-                    for (auto const& entry : scripts) names.push_back(entry.first);
-                    for (auto const& name : camera->movement.scripts)
-                        if (!Contains(names, name)) names.push_back(name);
-                    if (names.empty()) RowText(rows, "No movement scripts found.");
-                    for (auto const& name : names) {
-                        auto const it = scripts.find(name);
-                        std::string const label = it == scripts.end() ? name + " (missing)" : it->second ? name : name + " (unreadable)";
-                        toggle(label, "Use this script on this camera. With several, one is picked at random each song.",
-                               Contains(camera->movement.scripts, name), [name](auto& c, auto on) {
-                            std::erase(c.movement.scripts, name);
-                            if (on) c.movement.scripts.push_back(name);
-                        });
-                    }
-                    break;
-                }
             }
         }
 
@@ -1160,25 +1048,20 @@ namespace BeatCam::Settings {
         }
 
         void ScriptsPage(GameObject* rows) {
-            if (scripts.empty()) {
-                RowText(rows, "No scripts. Copy Camera2 or CameraPlus scripts to BeatCam/MovementScripts.");
-                return;
-            }
-            for (auto const& [name, script] : scripts) {
-                std::string line = name + " · ";
-                if (!script) {
-                    line += "unreadable";
-                } else {
-                    line += std::format("{} keyframes · {:.1f} s", script->frames.size(), script->duration);
-                    if (script->loop) line += " · loops";
-                    if (script->syncToSong) line += " · song-synced";
-                }
-                std::string users;
-                for (auto const& camera : setup.cameras)
-                    if (Contains(camera.movement.scripts, name)) users += (users.empty() ? "" : ", ") + camera.name;
-                if (!users.empty()) line += " · used by " + users;
-                RowText(rows, line);
-            }
+            // A spacer brings the button to the middle of the page.
+            Panel(rows->get_transform(), 0, 0, 1, 1)->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_preferredHeight(20);
+            // "PlayButton" is the game's blue action button.
+            auto enter = BSML::Lite::CreateUIButton(rows, "Enter Movement Script Studio", "PlayButton", [this] {
+                StopMoving();
+                // The settings come back with the menu: their preview and output are rebuilt then.
+                if (!Studio::Enter(flow.ptr(), [this, owner = flow] { if (owner) RefreshAll(true); }))
+                    Report("The studio could not open. See BeatCam.log.");
+            });
+            auto layout = enter->GetComponent<UI::LayoutElement*>();
+            if (!layout) layout = enter->get_gameObject()->AddComponent<UI::LayoutElement*>();
+            layout->set_preferredWidth(80);
+            layout->set_preferredHeight(12);
+            Hint(enter, "Opens the movement script studio in the game's Default Environment.");
         }
 
         void BuildShell() {

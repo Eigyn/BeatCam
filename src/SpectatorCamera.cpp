@@ -132,6 +132,9 @@ namespace BeatCam {
         std::string selected;            // highlighted, and the one the handle moves
         std::unique_ptr<WorldCamGizmo> gizmo;
         std::function<void(Pose)> onRelease;
+        // The movement script studio's preview camera (one view) and its screen.
+        std::unique_ptr<PreviewScreen> studio;
+        std::vector<View> studioViews;
         FramePacer pacer;
         // Set by RestoreMenuOutputWhenReady until the main camera is no longer the level's.
         bool waiting = false;
@@ -534,9 +537,15 @@ namespace BeatCam {
         }
 
         void DropMenuRigIfIdle() {
-            if (menuPreview && !menuPreview->state->monitor && !menuPreview->state->output.outputPreview &&
+            if (menuPreview && !menuPreview->state->monitor && !menuPreview->state->studio && !menuPreview->state->output.outputPreview &&
                 menuPreview->state->output.views.empty())
                 StopMenuPreviews();
+        }
+
+        void ClearStudio(MenuPreviewState& state) {
+            state.studio.reset();
+            for (auto& v : state.studioViews) v.Release();
+            state.studioViews.clear();
         }
 
         // capture: the view also feeds the recorder and casting, which need its GL texture.
@@ -842,6 +851,45 @@ namespace BeatCam {
         });
     }
 
+    void OpenStudioPreview(Transform* parent) {
+        Guard("Opening the studio preview", [&] {
+            auto state = GetMenuPreview();
+            if (!state) return;
+            ClearStudio(*state);
+            CameraConfig camera;
+            camera.name = "Studio";
+            camera.type = CameraType::Positionable;
+            camera.visible.ui = false;  // the studio's own screens
+            int const width = 640, height = 360;
+            auto& view = state->studioViews.emplace_back(CreateMenuView(state->main.ptr(), camera, FrameLayer{0, 0, 0, width, height}, false));
+            RenderNow(state->output, view);
+            state->studio = std::make_unique<PreviewScreen>(parent);
+            // Pull the preview off the angled side screen, keeping it above the timeline and clear of the center panel.
+            auto const head = state->main->get_transform()->get_position();
+            state->studio->PullForward(1.5f);
+            state->studio->MoveToward(head, 1.02f);
+            std::vector<PreviewLayer> const layers{{view.texture.ptr(), view.layer}};
+            state->studio->SetLayers(layers, width, height);
+            state->studio->FaceViewer(head);
+        });
+    }
+
+    void SetStudioPreviewPose(Pose pose, float fov) {
+        Guard("Moving the studio preview", [&] {
+            if (!menuPreview || menuPreview->state->studioViews.empty()) return;
+            auto& view = menuPreview->state->studioViews.front();
+            view.camera->get_transform()->SetPositionAndRotation(pose.position, pose.rotation);
+            view.camera->set_fieldOfView(fov);
+        });
+    }
+
+    void CloseStudioPreview() {
+        Guard("Closing the studio preview", [&] {
+            if (menuPreview) ClearStudio(*menuPreview->state);
+            DropMenuRigIfIdle();
+        });
+    }
+
     void StopMenuPreviews() {
         Guard("Closing the BeatCam menu previews", [&] {
             if (!menuPreview) return;
@@ -892,7 +940,7 @@ namespace BeatCam {
                 }
             }
             auto& output = state->output;
-            if (!output.outputPreview && output.views.empty() && !state->monitor) {
+            if (!output.outputPreview && output.views.empty() && !state->monitor && !state->studio) {
                 DropMenuRigIfIdle();
                 return;
             }
@@ -910,6 +958,9 @@ namespace BeatCam {
                 state->monitor->FaceViewer(state->main->get_transform()->get_position());
                 for (auto& view : state->monitorViews) render(view);
             }
+            // Posed by the studio, so only drawn here.
+            if (state->studio) state->studio->FaceViewer(state->main->get_transform()->get_position());
+            for (auto& view : state->studioViews) view.camera->Render();
         });
     }
 
@@ -917,6 +968,7 @@ namespace BeatCam {
         if (!state) return;
         Guard("Destroying the BeatCam menu previews", [&] {
             ClearMonitor(*state);
+            ClearStudio(*state);
             ClearMenuOutput(state->output);
         });
         delete state;

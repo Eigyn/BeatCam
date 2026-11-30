@@ -37,6 +37,12 @@ namespace BeatCam {
     // For the selected camera. The callback receives the pose when the trigger is released.
     void SetMenuCameraGizmo(std::function<void(UnityEngine::Pose)> onRelease);
 
+    // The movement script studio's preview: a camera of its own, drawn 16:9 on parent at the
+    // monitor's frame rate from whatever pose the studio sets. UI stays out of its view.
+    void OpenStudioPreview(UnityEngine::Transform* parent);
+    void SetStudioPreviewPose(UnityEngine::Pose pose, float fov);
+    void CloseStudioPreview();
+
     // A recording the player starts and stops, of BeatCam's output in every scene (menus, songs
     // and the loads between), fed by whichever cameras are running. While it runs, songs don't
     // start their own files. Main thread.

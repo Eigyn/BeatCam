@@ -1,6 +1,7 @@
 #include "PreviewScreen.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 #include "CullingMask.hpp"
 #include "TMPro/TextAlignmentOptions.hpp"
@@ -159,6 +160,15 @@ namespace BeatCam {
         auto position = transform->get_localPosition();
         position.z = -meters / scale;
         transform->set_localPosition(position);
+    }
+
+    void PreviewScreen::MoveToward(Vector3 target, float meters) {
+        auto transform = screen->get_transform();
+        auto const at = transform->get_position();
+        float const x = target.x - at.x, z = target.z - at.z;
+        float const distance = std::sqrt(x * x + z * z);
+        if (distance <= meters) return;
+        transform->set_position(Vector3(at.x + x / distance * meters, at.y, at.z + z / distance * meters));
     }
 
     void PreviewScreen::ClearImages() {

@@ -34,6 +34,18 @@ namespace BeatCam {
     bool ResetCameraSetup();
     std::optional<CameraConfig> UpdateCamera(std::string const& name, std::function<void(CameraConfig&)> const& change);
 
+    // Movement script files, named by the camera rules.
+    CameraNameStatus CheckScriptName(std::string const& name);
+    // "Movement Script N" holding DefaultMovementScript.
+    std::optional<std::string> CreateMovementScript();
+    // Writes an edited script over its file, keeping the file's other keys.
+    bool SaveMovementScript(std::string const& name, MovementScript const& script);
+    // "<name> - Copy", then " - Copy 2" and so on.
+    std::optional<std::string> CloneMovementScript(std::string const& name);
+    // Cameras using the script follow a rename and drop it on delete.
+    bool RenameMovementScript(std::string const& name, std::string const& replacement);
+    bool DeleteMovementScript(std::string const& name);
+
     // An empty name in this group is never a scene identifier.
     bool SetSceneCamera(bool custom, std::string const& scene, std::string const& camera, bool assigned);
     bool AddCustomScene(std::string const& name);

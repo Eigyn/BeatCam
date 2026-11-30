@@ -212,6 +212,31 @@ static void MovementTests() {
     } else {
         Check(false, "song-synced script parses");
     }
+
+    // The studio's scrubbing and saving.
+    auto at = [&](float t) { return ScriptPointAt(*s, t); };
+    Check(at(0.5f).from == 0 && at(0.5f).to == 0, "holding the first frame at a time");
+    Check(at(2).from == 0 && at(2).to == 1 && Near(at(2).progress, 0.5f), "halfway into an eased transition at a time");
+    Check(at(3.5f).from == 1 && at(3.5f).to == 1 && at(99).to == 1, "holding the last frame, and past the end");
+    auto first = *s;
+    first.frames[0].duration = 2;
+    RetimeMovementScript(first);
+    Check(at(0).to == 0 && ScriptPointAt(first, 1).from == 1 && ScriptPointAt(first, 1).to == 0,
+          "a looping script's first transition starts from its last frame");
+
+    std::string const original = R"({"notes": "kept", "syncToSong": false, "frames": []})";
+    auto json = MovementScriptJson(*s, &original);
+    auto back = json ? ParseMovementScript(*json) : std::nullopt;
+    Check(back && back->frames.size() == 2 && back->frames[1].eased && Near(back->frames[1].fov, 60) &&
+              Near(back->frames[1].rotation[1], 90) && Near(back->duration, 4) && back->loop,
+          "a saved script reads back the same");
+    Check(json && json->find("\"notes\": \"kept\"") != std::string::npos, "saving keeps a Camera2 script's other keys");
+    std::string const cameraPlusFile = R"({"ActiveInPauseMenu": "true", "Movements": []})";
+    auto converted = cp ? MovementScriptJson(*cp, &cameraPlusFile) : std::nullopt;
+    Check(converted && converted->find("Movements") == std::string::npos && ParseMovementScript(*converted).has_value(),
+          "a CameraPlus script saves in Camera2's format");
+    auto fresh = DefaultMovementScript();
+    Check(fresh.frames.size() == 2 && Near(fresh.duration, 5), "a new script is a five-second move");
 }
 
 static void CullingMaskTests() {

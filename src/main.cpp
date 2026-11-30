@@ -17,6 +17,7 @@
 #include "Level.hpp"
 #include "Settings.hpp"
 #include "SpectatorCamera.hpp"
+#include "Studio.hpp"
 #include "UnityEngine/Color.hpp"
 #include "UnityEngine/SceneManagement/Scene.hpp"
 #include "UnityEngine/SceneManagement/SceneManager.hpp"
@@ -50,7 +51,8 @@ static void Guarded(char const* where, F&& f) {
 MAKE_HOOK_MATCH_NO_CATCH(AudioTimeSyncController_StartSong, &GlobalNamespace::AudioTimeSyncController::StartSong, void,
                          GlobalNamespace::AudioTimeSyncController* self, float startTimeOffset) {
     AudioTimeSyncController_StartSong(self, startTimeOffset);
-    Guarded("Starting the spectator", [&] { BeatCam::SpectatorCamera::AttachTo(self); });
+    // The studio's level only provides the environment: no recording, no song cameras.
+    Guarded("Starting the spectator", [&] { if (!BeatCam::Studio::Active()) BeatCam::SpectatorCamera::AttachTo(self); });
 }
 
 // Runs before StartSong for every level; records what the scene choice needs.

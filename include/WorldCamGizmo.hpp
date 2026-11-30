@@ -3,9 +3,13 @@
 #include "GlobalNamespace/VRController.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Material.hpp"
+#include "UnityEngine/Color.hpp"
 #include "UnityEngine/Pose.hpp"
 
 namespace BeatCam {
+    // An unlit material in the game's glowing shader (alpha 0: no bloom), or null if the shader is missing.
+    UnityEngine::Material* GlowingMaterial(UnityEngine::Color color);
+
     class WorldCamGizmo {
        public:
         enum class Change { Idle, Moving, Released };
@@ -15,6 +19,8 @@ namespace BeatCam {
         WorldCamGizmo(WorldCamGizmo const&) = delete;
         WorldCamGizmo& operator=(WorldCamGizmo const&) = delete;
 
+        // The handle's root, for things that move with it. On BeatCam's HMD-only layer.
+        UnityEngine::Transform* Root() const;
         UnityEngine::Pose Pose() const;
         void SetPose(UnityEngine::Pose pose);
         Change Update();

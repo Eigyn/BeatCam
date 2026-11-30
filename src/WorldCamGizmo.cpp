@@ -7,6 +7,7 @@
 #include "UnityEngine/Renderer.hpp"
 #include "UnityEngine/Resources.hpp"
 #include "UnityEngine/Shader.hpp"
+#include "UnityEngine/Time.hpp"
 #include "UnityEngine/Transform.hpp"
 #include "UnityEngine/XR/XRNode.hpp"
 #include "VRUIControls/VRPointer.hpp"
@@ -26,6 +27,9 @@ namespace BeatCam {
                 if (shader->get_name() == "Custom/Glowing") return shader;
             return nullptr;
         }
+
+        // The frame whose trigger press already grabbed a handle: one press grabs one handle.
+        int claimedFrame = -1;
 
         void AddPart(Transform* parent, Material* material, PrimitiveType type, Vector3 position, Vector3 scale,
                      Quaternion rotation) {
@@ -48,18 +52,22 @@ namespace BeatCam {
         }
     }
 
+    Material* GlowingMaterial(Color color) {
+        auto shader = GlowingShader();
+        if (!shader) {
+            WARNING("Shader Custom/Glowing not found; BeatCam's handles and lines may be invisible");
+            return nullptr;
+        }
+        auto material = Material::New_ctor(shader);
+        material->SetColor("_Color", color);
+        return material;
+    }
+
     WorldCamGizmo::WorldCamGizmo(UnityEngine::Pose pose) {
         handle = GameObject::New_ctor("BeatCam Camera Handle");
         handle->set_layer(Layer::HmdOnly);
-        if (auto shader = GlowingShader()) {
-            Color const colors[]{kBody, kLens};
-            for (int i = 0; i < 2; ++i) {
-                materials[i] = Material::New_ctor(shader);
-                materials[i]->SetColor("_Color", colors[i]);
-            }
-        } else {
-            WARNING("Shader Custom/Glowing not found; the camera handle may be invisible");
-        }
+        materials[0] = GlowingMaterial(kBody);
+        materials[1] = GlowingMaterial(kLens);
         auto root = handle->get_transform();
         AddPart(root, materials[0].ptr(), PrimitiveType::Cube, Vector3(0, 0, -0.10f), Vector3(0.29f, 0.18f, 0.20f),
                 Quaternion(0, 0, 0, 1));
@@ -90,6 +98,8 @@ namespace BeatCam {
         }
         for (auto& material : materials)
             if (material) Object::Destroy(material.ptr());    }
+
+    Transform* WorldCamGizmo::Root() const { return handle->get_transform().ptr(); }
 
     UnityEngine::Pose WorldCamGizmo::Pose() const {
         auto root = handle->get_transform();
@@ -138,7 +148,9 @@ namespace BeatCam {
             if (trigger < 0.35f) hand.armed = true;
             if (trigger < 0.7f || !hand.armed) continue;
             hand.armed = false;
-            if (!onHandle) continue;
+            int const frame = Time::get_frameCount();
+            if (!onHandle || claimedFrame == frame) continue;
+            claimedFrame = frame;
             auto const inverse = Quaternion::Inverse(aim->get_rotation());
             localPosition = Quaternion::op_Multiply(inverse, delta);
             localRotation = Quaternion::op_Multiply(inverse, pose.rotation);

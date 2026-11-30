@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "JsonFile.hpp"
 #include "beatsaber-hook/shared/rapidjson/include/rapidjson/document.h"
 
 namespace BeatCam {
@@ -104,17 +105,82 @@ namespace BeatCam {
         } else {
             ParseCamera2(doc, s);
         }
-        if (s.frames.empty()) return std::nullopt;
+        if (s.frames.empty() || !RetimeMovementScript(s)) return std::nullopt;
+        return s;
+    }
 
+    bool RetimeMovementScript(MovementScript& s) {
         float time = 0;
         for (auto& f : s.frames) {
             f.startTime = time;
             time = f.transitionEndTime = time + f.duration;
             time = f.endTime = time + f.holdTime;
         }
-        if (!std::isfinite(time)) return std::nullopt;  // finite times can still add up past a float
         s.duration = time;
+        return std::isfinite(time);  // finite times can still add up past a float
+    }
+
+    std::optional<std::string> MovementScriptJson(MovementScript const& s, std::string const* original) {
+        rapidjson::Document doc;
+        if (original) doc.Parse(original->c_str());
+        bool const cameraPlus = !doc.HasParseError() && doc.IsObject() && std::any_of(doc.MemberBegin(), doc.MemberEnd(), [](auto const& m) {
+            std::string name(m.name.GetString(), m.name.GetStringLength());
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+            return name == "movements";
+        });
+        if (!original || doc.HasParseError() || !doc.IsObject() || cameraPlus) doc.SetObject();
+        auto& a = doc.GetAllocator();
+        // Four decimals: floats written as doubles would otherwise carry their binary noise into the file.
+        auto number = [](float v) { return rapidjson::Value(std::round(double(v) * 1e4) / 1e4); };
+        auto vec = [&](float const (&v)[3]) {
+            rapidjson::Value out(rapidjson::kObjectType);
+            out.AddMember("x", number(v[0]), a);
+            out.AddMember("y", number(v[1]), a);
+            out.AddMember("z", number(v[2]), a);
+            return out;
+        };
+        rapidjson::Value frames(rapidjson::kArrayType);
+        for (auto const& f : s.frames) {
+            rapidjson::Value frame(rapidjson::kObjectType);
+            frame.AddMember("position", vec(f.position), a);
+            frame.AddMember("rotation", vec(f.rotation), a);
+            frame.AddMember("FOV", number(f.fov), a);
+            frame.AddMember("duration", number(f.duration), a);
+            frame.AddMember("holdTime", number(f.holdTime), a);
+            frame.AddMember("transition", rapidjson::StringRef(f.eased ? "Eased" : "Linear"), a);
+            frames.PushBack(frame, a);
+        }
+        JsonFile::Set(doc, "syncToSong", rapidjson::Value(s.syncToSong), a);
+        JsonFile::Set(doc, "loop", rapidjson::Value(s.loop), a);
+        JsonFile::Set(doc, "frames", std::move(frames), a);
+        return JsonFile::Serialize(doc);
+    }
+
+    MovementScript DefaultMovementScript() {
+        MovementScript s;
+        // Behind the player on each side, 1.8 m up, looking past them at a point 2 m down the track.
+        MovementFrame left{{-1.5f, 1.8f, -2.5f}, {4.8f, 18.4f, 0}};
+        MovementFrame right{{1.5f, 1.8f, -2.5f}, {4.8f, 341.6f, 0}};
+        right.duration = 5;
+        right.eased = true;
+        s.frames = {left, right};
+        RetimeMovementScript(s);
         return s;
+    }
+
+    ScriptPoint ScriptPointAt(MovementScript const& s, float time) {
+        int const n = int(s.frames.size());
+        if (n == 0) return {0, 0, 0};
+        time = std::clamp(time, 0.0f, std::max(s.duration, 0.0f));
+        for (int i = 0; i < n; ++i) {
+            auto const& f = s.frames[i];
+            if (f.duration > 0 && time < f.transitionEndTime) {
+                float const progress = std::clamp((time - f.startTime) / f.duration, 0.0f, 1.0f);
+                return {i > 0 ? i - 1 : s.loop ? n - 1 : 0, i, f.eased ? EaseInOutCubic01(progress) : progress};
+            }
+            if (time < f.endTime) return {i, i, 1};
+        }
+        return {n - 1, n - 1, 1};
     }
 
     float EaseInOutCubic01(float value) {

@@ -19,6 +19,8 @@ namespace BeatCam {
         fs::path CamerasDir() { return fs::path(DataDir()) / "Cameras"; }
         fs::path CameraPath(std::string const& name) { return CamerasDir() / (name + ".json"); }
         fs::path ScenesPath() { return fs::path(DataDir()) / "Scenes.json"; }
+        fs::path ScriptsDir() { return fs::path(DataDir()) / "MovementScripts"; }
+        fs::path ScriptPath(std::string const& name) { return ScriptsDir() / (name + ".json"); }
 
         bool SafeComponent(std::string const& name) {
             return !name.empty() && name.find_first_of("/\\") == std::string::npos &&
@@ -278,6 +280,80 @@ namespace BeatCam {
         auto edited = PatchCameraJson(*text, *before, after);
         if (!edited || !JsonFile::Write(path, *edited)) return std::nullopt;
         return after;
+    }
+
+    CameraNameStatus CheckScriptName(std::string const& name) {
+        if (!ValidNewName(name)) return CameraNameStatus::Invalid;
+        std::error_code ec;
+        auto const status = fs::symlink_status(ScriptPath(name), ec);
+        if (fs::status_known(status)) return fs::exists(status) ? CameraNameStatus::InUse : CameraNameStatus::Available;
+        ERROR("Could not check the movement script directory: {} ({})", ec.message(), ec.value());
+        return CameraNameStatus::Unavailable;
+    }
+
+    std::optional<std::string> CreateMovementScript() {
+        std::error_code ec;
+        fs::create_directories(ScriptsDir(), ec);
+        auto const json = MovementScriptJson(DefaultMovementScript());
+        for (int i = 1; json && i < 1000; ++i) {
+            auto const name = "Movement Script " + std::to_string(i);
+            auto const status = CheckScriptName(name);
+            if (status == CameraNameStatus::InUse) continue;
+            if (status != CameraNameStatus::Available || !JsonFile::Write(ScriptPath(name), *json)) break;
+            return name;
+        }
+        return std::nullopt;
+    }
+
+    bool SaveMovementScript(std::string const& name, MovementScript const& script) {
+        if (!SafeComponent(name)) return false;
+        auto const path = ScriptPath(name);
+        auto const original = JsonFile::Read(path);
+        auto const json = MovementScriptJson(script, original ? &*original : nullptr);
+        return json && JsonFile::Write(path, *json);
+    }
+
+    std::optional<std::string> CloneMovementScript(std::string const& name) {
+        auto const text = SafeComponent(name) ? JsonFile::Read(ScriptPath(name)) : std::nullopt;
+        if (!text) return std::nullopt;
+        auto copy = name + " - Copy";
+        for (int i = 2; CheckScriptName(copy) == CameraNameStatus::InUse && i < 1000; ++i) copy = name + " - Copy " + std::to_string(i);
+        if (CheckScriptName(copy) != CameraNameStatus::Available || !JsonFile::Write(ScriptPath(copy), *text)) return std::nullopt;
+        return copy;
+    }
+
+    namespace {
+        // The cameras using a script: renamed to replacement, or dropped when it is empty.
+        void ChangeScriptUsers(std::string const& name, std::string const& replacement) {
+            for (auto const& camera : LoadCameraSetup().cameras) {
+                if (std::ranges::find(camera.movement.scripts, name) == camera.movement.scripts.end()) continue;
+                bool const ok = UpdateCamera(camera.name, [&](CameraConfig& c) {
+                    std::erase(c.movement.scripts, name);
+                    if (!replacement.empty() && std::ranges::find(c.movement.scripts, replacement) == c.movement.scripts.end())
+                        c.movement.scripts.push_back(replacement);
+                }).has_value();
+                if (!ok) ERROR("Camera {} still names movement script {}", camera.name, name);
+            }
+        }
+    }
+
+    bool RenameMovementScript(std::string const& name, std::string const& replacement) {
+        if (name == replacement) return true;
+        if (!SafeComponent(name) || CheckScriptName(replacement) != CameraNameStatus::Available) return false;
+        auto const text = JsonFile::Read(ScriptPath(name));
+        if (!text || !JsonFile::Write(ScriptPath(replacement), *text)) return false;
+        if (!Remove(ScriptPath(name))) {
+            Remove(ScriptPath(replacement));
+            return false;
+        }
+        ChangeScriptUsers(name, replacement);
+        return true;
+    }
+
+    bool DeleteMovementScript(std::string const& name) {
+        if (!SafeComponent(name) || !Remove(ScriptPath(name))) return false;
+        ChangeScriptUsers(name, "");
+        return true;
     }
 
     bool SetSceneCamera(bool custom, std::string const& scene, std::string const& camera, bool assigned) {

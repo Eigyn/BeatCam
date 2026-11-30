@@ -32,6 +32,22 @@ namespace BeatCam {
     // Camera2's format, or a CameraPlus script (detected by its "Movements" key), which is
     // converted the way Camera2 converts it. nullopt if unreadable or without frames.
     std::optional<MovementScript> ParseMovementScript(std::string const& json);
+    // Fills in the frames' times and the duration after an edit. False if they don't add up to a finite time.
+    bool RetimeMovementScript(MovementScript& script);
+    // The script in Camera2's format. A Camera2 original keeps its other keys; a CameraPlus one is
+    // converted (its pause-menu flag has no Camera2 key).
+    std::optional<std::string> MovementScriptJson(MovementScript const& script, std::string const* original = nullptr);
+    // A new script: a five-second pan behind the player between two keyframes.
+    MovementScript DefaultMovementScript();
+
+    // Where a script is at a time (clamped to its length), as playback places it: moving from frame
+    // `from` to frame `to`, `progress` (eased) of the way. from == to while holding. The first frame's
+    // transition starts from the last frame when the script loops.
+    struct ScriptPoint {
+        int from, to;
+        float progress;
+    };
+    ScriptPoint ScriptPointAt(MovementScript const& script, float time);
 
     float EaseInOutCubic01(float value);
 
