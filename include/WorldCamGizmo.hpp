@@ -2,6 +2,7 @@
 
 #include "GlobalNamespace/VRController.hpp"
 #include "UnityEngine/GameObject.hpp"
+#include "UnityEngine/Material.hpp"
 #include "UnityEngine/Pose.hpp"
 
 namespace BeatCam {
@@ -25,6 +26,7 @@ namespace BeatCam {
         };
 
         SafePtrUnity<UnityEngine::GameObject> handle;
+        SafePtrUnity<UnityEngine::Material> materials[2];  // body, lens
         Hand hands[2];
         int grabbed = -1;
         UnityEngine::Vector3 localPosition{0, 0, 0};

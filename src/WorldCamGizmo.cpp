@@ -2,19 +2,34 @@
 
 #include "CullingMask.hpp"
 #include "UnityEngine/Collider.hpp"
+#include "UnityEngine/Color.hpp"
 #include "UnityEngine/PrimitiveType.hpp"
+#include "UnityEngine/Renderer.hpp"
+#include "UnityEngine/Resources.hpp"
+#include "UnityEngine/Shader.hpp"
 #include "UnityEngine/Transform.hpp"
 #include "UnityEngine/XR/XRNode.hpp"
 #include "VRUIControls/VRPointer.hpp"
+#include "logging.hpp"
 
 using namespace UnityEngine;
 
 namespace BeatCam {
     namespace {
-        void AddPart(Transform* parent, PrimitiveType type, Vector3 position, Vector3 scale, Quaternion rotation) {
+        // A primitive's default material draws nothing in the game on Quest; BSML's screen handle
+        // uses this game shader instead.
+        Shader* GlowingShader() {
+            for (auto shader : Resources::FindObjectsOfTypeAll<Shader*>())
+                if (shader->get_name() == "Custom/Glowing") return shader;
+            return nullptr;
+        }
+
+        void AddPart(Transform* parent, Material* material, PrimitiveType type, Vector3 position, Vector3 scale,
+                     Quaternion rotation) {
             auto part = GameObject::CreatePrimitive(type);
             part->set_layer(Layer::HmdOnly);
             if (auto collider = part->GetComponent<Collider*>()) Object::DestroyImmediate(collider);
+            if (material) part->GetComponent<Renderer*>()->set_sharedMaterial(material);
             auto transform = part->get_transform();
             transform->SetParent(parent, false);
             transform->set_localPosition(position);
@@ -26,12 +41,22 @@ namespace BeatCam {
     WorldCamGizmo::WorldCamGizmo(UnityEngine::Pose pose) {
         handle = GameObject::New_ctor("BeatCam Camera Handle");
         handle->set_layer(Layer::HmdOnly);
+        if (auto shader = GlowingShader()) {
+            // Alpha 0: no bloom glow.
+            Color const colors[]{Color(0.6f, 0.6f, 0.65f, 0), Color(0.2f, 0.6f, 1, 0)};
+            for (int i = 0; i < 2; ++i) {
+                materials[i] = Material::New_ctor(shader);
+                materials[i]->SetColor("_Color", colors[i]);
+            }
+        } else {
+            WARNING("Shader Custom/Glowing not found; the camera handle may be invisible");
+        }
         auto root = handle->get_transform();
-        AddPart(root, PrimitiveType::Cube, Vector3(0, 0, -0.10f), Vector3(0.29f, 0.18f, 0.20f),
+        AddPart(root, materials[0].ptr(), PrimitiveType::Cube, Vector3(0, 0, -0.10f), Vector3(0.29f, 0.18f, 0.20f),
                 Quaternion(0, 0, 0, 1));
-        AddPart(root, PrimitiveType::Cylinder, Vector3(0, 0, 0.025f), Vector3(0.15f, 0.045f, 0.15f),
+        AddPart(root, materials[1].ptr(), PrimitiveType::Cylinder, Vector3(0, 0, 0.025f), Vector3(0.15f, 0.045f, 0.15f),
                 Quaternion::Euler(90, 0, 0));
-        AddPart(root, PrimitiveType::Cube, Vector3(-0.06f, 0.106f, -0.11f), Vector3(0.10f, 0.04f, 0.11f),
+        AddPart(root, materials[0].ptr(), PrimitiveType::Cube, Vector3(-0.06f, 0.106f, -0.11f), Vector3(0.10f, 0.04f, 0.11f),
                 Quaternion(0, 0, 0, 1));
         SetPose(pose);
         // Use the same controller poses and trigger values as the menu pointer.
@@ -54,6 +79,8 @@ namespace BeatCam {
             handle->SetActive(false);
             Object::Destroy(handle.ptr());
         }
+        for (auto& material : materials)
+            if (material) Object::Destroy(material.ptr());
     }
 
     UnityEngine::Pose WorldCamGizmo::Pose() const {
