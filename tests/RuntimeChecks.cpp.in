@@ -1,0 +1,269 @@
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+#include <unistd.h>
+#include "MediaClock.hpp"
+#include "MovementScript.hpp"
+#include "CameraConfig.hpp"
+#define INFO(...)
+#define ERROR(...)
+#define WARNING(...)
+
+namespace AudioChecks {
+    std::atomic<float> gameVolume = 1, microphoneVolume = 1, gameAudioDelay = 0;
+    int64_t MonotonicNs() { return 1000; }
+    struct AMediaCodec {};
+    struct AMediaCodecBufferInfo { int32_t offset, size; int64_t presentationTimeUs; uint32_t flags; };
+    constexpr unsigned AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM = 4;
+    constexpr int AMEDIA_OK = 0;
+    using media_status_t = int;
+    bool sawEnd = false;
+    size_t queuedSamples = 0;
+    std::string muxed;
+    ssize_t AMediaCodec_dequeueInputBuffer(AMediaCodec*, int) { return 0; }
+    uint8_t* AMediaCodec_getInputBuffer(AMediaCodec*, ssize_t, size_t* cap) {
+        static uint8_t buffer[8192]; *cap = sizeof buffer; return buffer;
+    }
+    void AMediaCodec_queueInputBuffer(AMediaCodec*, ssize_t, int, size_t bytes, int64_t, unsigned flags) {
+        queuedSamples += bytes / 2; sawEnd |= flags == AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM;
+    }
+    int AMediaMuxer_writeSampleData(void*, ssize_t, uint8_t const* data, AMediaCodecBufferInfo const* info) {
+        muxed.assign(reinterpret_cast<char const*>(data + info->offset), info->size); return AMEDIA_OK;
+    }
+    struct Recording {
+        struct { int sampleRate = 48000; bool gameAudio = true; } settings;
+        std::mutex clockMutex, audioMutex, microphoneMutex;
+        BeatCam::MediaClock clock;
+        std::atomic<bool> acceptAudio = true, paused = false, clockStarted = false, audioSeen = false;
+        std::atomic<int64_t> audioStartUs = 0;
+        int64_t audioFramesPushed = 0, audioFramesQueued = 0;
+        std::vector<int16_t> audioQueue, audioLocal;
+        std::vector<float> microphoneQueue, gameDelayLine;
+        AMediaCodec* audio = nullptr;
+        bool audioInputEnded = false;
+        struct Track { ssize_t index = 0; } videoTrack, audioTrack;
+        struct PendingSample { Track* track; std::vector<uint8_t> data; AMediaCodecBufferInfo info; };
+        std::vector<PendingSample> pending;
+        void* muxer = nullptr;
+        bool muxerStarted = false, writeFailed = false;
+        int64_t videoFrames = 0;
+        int64_t ElapsedNs() { return 1000; }
+        void Stop(bool) {}
+        void SetPaused(bool);
+        void PushAudio(float const*, int, int);
+        void PushMicrophone(float const*, int);
+        void FeedAudio(bool);
+        void Write(Track&, uint8_t const*, AMediaCodecBufferInfo);
+        void WriteToMuxer(Track&, uint8_t const*, AMediaCodecBufferInfo const&);
+    };
+@AUDIO_METHODS@
+    void Run() {
+        Recording r;
+        float voice = .5f, silence[2] = {0, 0};
+        r.PushMicrophone(&voice, 1);
+        assert(r.microphoneQueue.empty());
+        r.clockStarted = true;
+        r.clock.Start(0);
+        r.PushMicrophone(&voice, 1);
+        r.SetPaused(true);
+        r.PushMicrophone(&voice, 1);
+        r.SetPaused(false);
+        r.PushAudio(silence, 1, 2);
+        assert(r.audioQueue == std::vector<int16_t>({0, 0}));
+        r.PushMicrophone(&voice, 1);
+        r.PushAudio(silence, 1, 2);
+        assert(r.audioQueue.back() > 0);
+        Recording tail;
+        tail.audioLocal.resize(48000 * 2 * 2, 1);
+        tail.audioQueue = {2, 2};
+        tail.FeedAudio(true);
+        assert(sawEnd && tail.audioInputEnded && tail.audioQueue.empty() && tail.audioLocal.empty());
+        assert(queuedSamples == 192002 && !tail.acceptAudio);
+        tail.clockStarted = true;
+        tail.PushAudio(silence, 1, 2);
+        assert(tail.audioQueue.empty());
+        uint8_t storage[] = {'0','0','0','0','A','B','C','D','X','X','X','X'};
+        Recording payload;
+        payload.Write(payload.videoTrack, storage + 4, {4, 4, 0, 0});
+        assert(std::string(payload.pending[0].data.begin(), payload.pending[0].data.end()) == "ABCD");
+        payload.muxerStarted = true;
+        payload.Write(payload.videoTrack, storage + 4, {4, 4, 0, 0});
+        assert(muxed == "ABCD");
+        puts("PASS: microphone pause/start boundaries, shutdown audio tail, NDK payload offsets");
+    }
+}
+
+namespace BeatCam { struct FrameLayer { uint32_t texture; int x, y, width, height; bool linear = false; }; }
+#define MAKE_HOOK_NO_CATCH(name,address,retval,...) retval Hooked##name(__VA_ARGS__)
+@XR_TYPES@
+@XR_STATE@
+        bool Prepare(XrSession, int, int) { return true; }
+        bool Draw(XrSwapchain, std::vector<uint32_t> const&, int, int, std::vector<FrameLayer> const&) { return true; }
+        void LogFirstFrame(XrFrameEndInfo const*) { out.logged = true; }
+    }
+    uint32_t seenCount = 0;
+    bool backingSeen = false;
+    XrResult EndFrame(XrSession, XrFrameEndInfo const* frame) {
+        seenCount = frame->layerCount;
+        if (seenCount >= 3 && frame->layers[1]->type == kTypeLayerQuad) {
+            auto const& capture = *reinterpret_cast<XrLayerQuad const*>(frame->layers[0]);
+            auto const& backing = *reinterpret_cast<XrLayerQuad const*>(frame->layers[1]);
+            auto secure = static_cast<XrSecureContent const*>(backing.next);
+            backingSeen = secure && secure->flags == kSecureContentExclude && backing.subImage.swapchain == out.blackSwapchain &&
+                          backing.width > capture.width && backing.height > capture.height && backing.space == capture.space;
+        }
+        return seenCount > out.maxLayerCount ? -10 : 0;
+    }
+@XR_HOOK@
+    void RunChecks() {
+        auto reset = [] {
+            pending = {}; out = {}; pending.active = true;
+            out.session = reinterpret_cast<XrSession>(1); out.view = reinterpret_cast<XrSpace>(2);
+            out.swapchain = reinterpret_cast<XrSwapchain>(3); out.blackSwapchain = reinterpret_cast<XrSwapchain>(4);
+            out.hasImage = true; out.width = 1280; out.height = 720; out.maxLayerCount = 16;
+            backingSeen = false;
+        };
+        reset();
+        XrLayerHeader projection{kTypeLayerProjection, nullptr, kBlendSourceAlpha, out.view};
+        XrLayerHeader const* single[] = {&projection};
+        XrFrameEndInfo frame{12, nullptr, 1000, 1, 1, single};
+        assert(HookedEndFrame(out.session, &frame) == 0 && seenCount == 3 && backingSeen);
+        assert(projection.next == nullptr && projection.layerFlags == kBlendSourceAlpha);
+        XrLayerHeader const* repeated[] = {&projection, &projection};
+        frame.layerCount = 2; frame.layers = repeated;
+        assert(HookedEndFrame(out.session, &frame) == 0);
+        assert(projection.next == nullptr && projection.layerFlags == kBlendSourceAlpha);
+        std::vector<XrLayerHeader> headers(15, {kTypeLayerProjection, nullptr, 0, out.view});
+        std::vector<XrLayerHeader const*> pointers;
+        for (auto& h : headers) pointers.push_back(&h);
+        frame.layerCount = 15; frame.layers = pointers.data();
+        assert(HookedEndFrame(out.session, &frame) == 0 && seenCount == 15 && !out.failed);
+        frame.layerCount = 14;
+        assert(HookedEndFrame(out.session, &frame) == 0 && seenCount == 16);
+        projection.type = kTypeLayerQuad;
+        frame.layerCount = 1; frame.layers = single;
+        assert(HookedEndFrame(out.session, &frame) == 0 && seenCount == 1);
+        puts("PASS: XR backing exclusion/coverage, repeated pointers, layer limits, loading-only frames");
+    }
+}
+
+@STORE@
+@JSON@
+namespace BeatCam {
+    std::string const& DataDir() {
+        static std::string directory = "/data/local/tmp/beatcam-regression-" + std::to_string(getpid()) + "-" +
+                                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "/";
+        return directory;
+    }
+}
+void StoreChecks() {
+    using namespace BeatCam;
+    std::filesystem::path root(DataDir());
+    std::filesystem::create_directories(root / "Cameras");
+    std::filesystem::create_directories(root / "MovementScripts");
+    assert(JsonFile::Write(root / "Cameras/Main.json", std::string(R"({"MovementScript":{"scriptList":["old"]}})")));
+    assert(JsonFile::Write(root / "MovementScripts/old.json", *MovementScriptJson(DefaultMovementScript())));
+    std::filesystem::create_directory(root / "Cameras/Main.json.tmp");
+    assert(!RenameMovementScript("old", "new"));
+    assert(std::filesystem::exists(root / "MovementScripts/old.json"));
+    assert(ParseCamera("Main", *JsonFile::Read(root / "Cameras/Main.json"), nullptr)->movement.scripts[0] == "old");
+    assert(RenameMovementScript("old", "renamed"));
+    assert(!std::filesystem::exists(root / "MovementScripts/old.json"));
+    assert(ParseCamera("Main", *JsonFile::Read(root / "Cameras/Main.json"), nullptr)->movement.scripts[0] == "renamed");
+    std::filesystem::create_directory(root / "Cameras/Main.json.tmp");
+    assert(!DeleteMovementScript("renamed") && std::filesystem::exists(root / "MovementScripts/renamed.json"));
+    assert(DeleteMovementScript("renamed"));
+    puts("PASS: script rename/delete retain valid references after write failures and succeed after recovery");
+}
+
+namespace modloader {
+    struct Mod { void* handle; };
+    std::vector<Mod> get_loaded() { return {{nullptr}, {reinterpret_cast<void*>(1)}, {reinterpret_cast<void*>(2)}}; }
+}
+namespace StudioChecks {
+    using namespace BeatCam;
+    struct Vec { float x, y, z; };
+    struct Pose { Vec position; float rotation; Pose(Vec p, float r) : position(p), rotation(r) {} };
+    struct Vector3 : Vec {
+        Vector3(float a, float b, float c) : Vec{a, b, c} {}
+        static Vec op_Addition(Vec a, Vec b) { return {a.x+b.x, a.y+b.y, a.z+b.z}; }
+    };
+    struct Quaternion { static Vec op_Multiply(float, Vec p) { return p; } };
+    Pose FramePose(MovementFrame const& f) { return {{f.position[0],f.position[1],f.position[2]},0}; }
+    void SetFramePose(MovementFrame& f, Pose p) { f.position[0]=p.position.x; f.position[1]=p.position.y; f.position[2]=p.position.z; }
+    constexpr size_t kMinFrames = 2;
+    struct {
+        MovementScript script;
+        int frame = 0, previewPanel = 0;
+        float time = 0;
+        bool playing=false, rebuildCenter=false, rebuildLeft=false, rebuildRight=false, previewOpen=false, editing=false;
+        std::string status, selected="test";
+        std::map<std::string, std::optional<MovementScript>> scripts;
+    } work;
+    bool metaValid = true, hudValid = true;
+    void Report(std::string text) { work.status = std::move(text); }
+    void RefreshWorld() {}
+    void BuildWorld() {}
+    void UpdateLabels() {}
+@STUDIO_EDITS@
+    void Finish(bool quit, bool restart) { assert(quit && !restart); metaValid = false; }
+    bool Broadcast(int event) { assert(!metaValid && event == 17); hudValid = false; return true; }
+    void* dlsym(void* handle, char const* symbol) {
+        if (handle != reinterpret_cast<void*>(2)) return nullptr;
+        if (std::string_view(symbol) == "_ZN8MetaCore9Internals6FinishEbb") return reinterpret_cast<void*>(&Finish);
+        assert(std::string_view(symbol) == "_ZN8MetaCore6Events9BroadcastEi");
+        return reinterpret_cast<void*>(&Broadcast);
+    }
+    void CloseStudioPreview() { assert(!metaValid && !hudValid); }
+    void ClearWorld() {}
+    void RemoveModals() {}
+    void RemovePanel(int&) {}
+@STUDIO_EXIT@
+    void Run() {
+        std::filesystem::create_directory(std::filesystem::path(DataDir()) / "MovementScripts/test.json.tmp");
+        work.script = DefaultMovementScript(); work.frame = 1;
+        AddFrame();
+        assert(work.status.find("could not be saved") != std::string::npos);
+        work.script = DefaultMovementScript(); work.time = 5;
+        work.script.frames[1].duration = 1; TimingChanged();
+        assert(work.time == 1 && work.script.duration == 1);
+        EndSession(); assert(!metaValid && !hudValid);
+        puts("PASS: studio save failures, shortened timeline, MetaCore and subscriber cleanup before scene disposal");
+    }
+}
+
+using StringW = std::string;
+namespace UnityEngine { struct Transform {}; }
+namespace BSML::Lite {
+    template<class F> int* CreateDropdown(UnityEngine::Transform*, StringW, std::string_view, std::vector<std::string_view> const& labels, F callback) {
+        static int widget; callback(std::string(labels[1])); return &widget;
+    }
+}
+void Hint(int*, std::string const&) {}
+@CHOICE@
+int main() {
+    AudioChecks::Run();
+    BeatCam::XrCapture::RunChecks();
+    StoreChecks();
+    StudioChecks::Run();
+    size_t picked = 99;
+    Choice(nullptr, "Active scene", "", {"Automatic", "Automatic", "Automatic (2)"}, 1, [&](size_t index) { picked = index; });
+    assert(picked == 1);
+    puts("PASS: duplicate scene labels retain their own selection index");
+    puts("all runtime checks passed");
+}

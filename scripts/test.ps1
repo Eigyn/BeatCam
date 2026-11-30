@@ -7,4 +7,6 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $adb push build/beatcam-tests /data/local/tmp/beatcam-tests | Out-Null
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $adb shell "chmod +x /data/local/tmp/beatcam-tests && /data/local/tmp/beatcam-tests"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& "$PSScriptRoot/../tests/RuntimeChecks.ps1"
 exit $LASTEXITCODE

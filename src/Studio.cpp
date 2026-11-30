@@ -12,6 +12,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <dlfcn.h>
 
 #include "CameraStore.hpp"
 #include "CullingMask.hpp"
@@ -88,6 +89,7 @@
 #include "custom-types/shared/delegate.hpp"
 #include "custom-types/shared/macros.hpp"
 #include "logging.hpp"
+#include "scotland2/shared/loader.hpp"
 
 DECLARE_CLASS_CODEGEN(BeatCam, StudioView, HMUI::ViewController) {
     DECLARE_INSTANCE_METHOD(void, LateUpdate);
@@ -388,6 +390,7 @@ namespace BeatCam::Studio {
         // Writes the open script after an edit. False (reported) when it could not be saved.
         bool Save() {
             RetimeMovementScript(work.script);
+            work.time = std::clamp(work.time, 0.0f, std::max(0.0f, work.script.duration));
             work.frame = std::clamp(work.frame, 0, std::max(0, int(work.script.frames.size()) - 1));
             if (!SaveMovementScript(work.selected, work.script)) {
                 Report("The script could not be saved. See BeatCam.log.");
@@ -405,10 +408,11 @@ namespace BeatCam::Studio {
             work.rebuildCenter = work.rebuildLeft = true;
         }
 
-        void FramesChanged() {
-            Save();
+        bool FramesChanged() {
+            bool const saved = Save();
             BuildWorld();
             work.rebuildCenter = work.rebuildLeft = work.rebuildRight = true;
+            return saved;
         }
 
         void SelectFrame(int i) {
@@ -450,9 +454,9 @@ namespace BeatCam::Studio {
             if (frame.duration <= 0) frame.duration = 2;
             frames.insert(frames.begin() + work.frame + 1, frame);
             work.frame++;
-            FramesChanged();
+            bool const saved = FramesChanged();
             SelectFrame(work.frame);
-            Report("Keyframe added. Grab its camera to move it.");
+            if (saved) Report("Keyframe added. Grab its camera to move it.");
         }
 
         // ---- Scripts ----
@@ -968,6 +972,18 @@ namespace BeatCam::Studio {
         }
 
         void EndSession() {
+            // Our custom scene pop skips MetaCore's normal cleanup and its subscribers' end-of-map cleanup.
+            constexpr int kMetaCoreMapEnded = 17;  // MetaCore::Events::MapEnded (public event ID)
+            for (auto const& mod : modloader::get_loaded()) {
+                if (!mod.handle) continue;
+                auto finish = reinterpret_cast<void (*)(bool, bool)>(dlsym(mod.handle, "_ZN8MetaCore9Internals6FinishEbb"));
+                auto broadcast = reinterpret_cast<bool (*)(int)>(dlsym(mod.handle, "_ZN8MetaCore6Events9BroadcastEi"));
+                if (!finish || !broadcast) continue;
+                finish(true, false);
+                if (!broadcast(kMetaCoreMapEnded)) WARNING("Studio: MetaCore rejected the end-of-map notification");
+                INFO("Studio: cleared MetaCore gameplay state and notified end-of-map listeners before unloading");
+                break;
+            }
             CloseStudioPreview();
             ClearWorld();
             RemoveModals();

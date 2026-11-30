@@ -324,7 +324,8 @@ namespace BeatCam {
 
     namespace {
         // The cameras using a script: renamed to replacement, or dropped when it is empty.
-        void ChangeScriptUsers(std::string const& name, std::string const& replacement) {
+        bool ChangeScriptUsers(std::string const& name, std::string const& replacement) {
+            bool saved = true;
             for (auto const& camera : LoadCameraSetup().cameras) {
                 if (std::ranges::find(camera.movement.scripts, name) == camera.movement.scripts.end()) continue;
                 bool const ok = UpdateCamera(camera.name, [&](CameraConfig& c) {
@@ -332,8 +333,12 @@ namespace BeatCam {
                     if (!replacement.empty() && std::ranges::find(c.movement.scripts, replacement) == c.movement.scripts.end())
                         c.movement.scripts.push_back(replacement);
                 }).has_value();
-                if (!ok) ERROR("Camera {} still names movement script {}", camera.name, name);
+                if (!ok) {
+                    ERROR("Camera {} still names movement script {}", camera.name, name);
+                    saved = false;
+                }
             }
+            return saved;
         }
     }
 
@@ -342,18 +347,16 @@ namespace BeatCam {
         if (!SafeComponent(name) || CheckScriptName(replacement) != CameraNameStatus::Available) return false;
         auto const text = JsonFile::Read(ScriptPath(name));
         if (!text || !JsonFile::Write(ScriptPath(replacement), *text)) return false;
-        if (!Remove(ScriptPath(name))) {
-            Remove(ScriptPath(replacement));
+        if (!ChangeScriptUsers(name, replacement)) {
+            ERROR("Script rename was incomplete; kept both {} and {} so camera references remain valid", name, replacement);
             return false;
         }
-        ChangeScriptUsers(name, replacement);
-        return true;
+        return Remove(ScriptPath(name));
     }
 
     bool DeleteMovementScript(std::string const& name) {
-        if (!SafeComponent(name) || !Remove(ScriptPath(name))) return false;
-        ChangeScriptUsers(name, "");
-        return true;
+        if (!SafeComponent(name) || !Exists(ScriptPath(name)) || !ChangeScriptUsers(name, "")) return false;
+        return Remove(ScriptPath(name));
     }
 
     bool SetSceneCamera(bool custom, std::string const& scene, std::string const& camera, bool assigned) {

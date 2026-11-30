@@ -178,12 +178,11 @@ namespace BeatCam {
     }
 
     void Recording::SetPaused(bool value) {
-        {
-            std::lock_guard lock(clockMutex);
-            // Before the first frame there is no clock to stop; frames resume it.
-            if (clockStarted) value ? clock.Pause(MonotonicNs()) : clock.Resume(MonotonicNs());
-        }
+        std::scoped_lock lock(clockMutex, microphoneMutex);
+        // Before the first frame there is no clock to stop; frames resume it.
+        if (clockStarted) value ? clock.Pause(MonotonicNs()) : clock.Resume(MonotonicNs());
         paused = value;
+        microphoneQueue.clear();
     }
 
     void Recording::PushAudio(float const* samples, int frames, int channels) {
@@ -201,6 +200,7 @@ namespace BeatCam {
             audioSeen = true;
         }
         std::lock_guard lock(audioMutex);
+        if (!acceptAudio) return;  // shutdown may have finished waiting for this callback
         // Bound memory if the worker stalls: two seconds of stereo.
         size_t const cap = size_t(settings.sampleRate) * 2 * 2;
         if (audioQueue.size() > cap) return;
@@ -253,6 +253,7 @@ namespace BeatCam {
 
     void Recording::PushMicrophone(float const* samples, int frames) {
         std::lock_guard lock(microphoneMutex);
+        if (!acceptAudio || paused || !clockStarted) return;
         microphoneQueue.insert(microphoneQueue.end(), samples, samples + frames);
         // Keep the voice close to the game audio: past 0.2 s waiting (the game audio paused or
         // stalled), keep only the newest 50 ms.
@@ -299,8 +300,9 @@ namespace BeatCam {
 
     void Recording::FeedAudio(bool endInput) {
         // While the encoder takes no input, samples wait in the capped queue instead of growing here.
-        if (audioLocal.size() < size_t(settings.sampleRate) * 2 * 2) {
+        if (endInput || audioLocal.size() < size_t(settings.sampleRate) * 2 * 2) {
             std::lock_guard lock(audioMutex);
+            if (endInput) acceptAudio = false;
             audioLocal.insert(audioLocal.end(), audioQueue.begin(), audioQueue.end());
             audioQueue.clear();
         }
@@ -385,6 +387,8 @@ namespace BeatCam {
     }
 
     void Recording::Write(Track& track, uint8_t const* data, AMediaCodecBufferInfo info) {
+        // NDK output pointers already include the offset, even when older Android reports it again.
+        info.offset = 0;
         if (&track == &videoTrack) videoFrames++;
         if (muxerStarted) {
             WriteToMuxer(track, data, info);

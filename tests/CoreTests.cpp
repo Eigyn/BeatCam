@@ -90,6 +90,10 @@ static void CameraConfigTests() {
     auto def = ParseCamera("Main", DefaultCameraJson(), &error);
     Check(def && def->type == CameraType::Positionable && Near(def->targetPos[2], -2.8f), "BeatCam default camera parses");
     Check(ParseCamera("Num", R"({"type": 2})", &error)->type == CameraType::Positionable, "numeric enum");
+    Check(!ParseRange("Infinity:Infinity").IsSet() && !ParseRange("-Infinity:-Infinity").IsSet(),
+          "infinite bounds with the wrong sign cannot make a camera position infinite");
+    Check(ParseRange("-Infinity:2").max == 2 && ParseRange("1:Infinity").min == 1,
+          "valid one-sided infinite bounds still load");
 }
 
 static void CameraEditTests() {
@@ -152,7 +156,7 @@ static void MovementTests() {
 
     MovementPlayer p(&*s);
     int reached = -1;
-    auto onReached = [&](int i) { reached = i; };
+    auto onReached = [&](int i, bool) { reached = i; };
     auto a = p.Update(0.5f, std::nullopt, onReached);
     Check(!a && reached == 0, "holding the first frame");
     a = p.Update(1.5f, std::nullopt, onReached);  // t = 2: halfway into frame 1
@@ -204,7 +208,7 @@ static void MovementTests() {
     if (synced) {
         MovementPlayer back(&*synced);
         float startX = -1;  // the transition's start pose, as SpectatorCamera caches it
-        auto pose = [&](int i) { startX = synced->frames[i].position[0]; };
+        auto pose = [&](int i, bool) { startX = synced->frames[i].position[0]; };
         back.Update(0, 5.0f, pose);
         auto mid = back.Update(0, 2.0f, pose);  // seek back into the first transition
         Check(mid && mid->first == 1 && Near(mid->second, 0.5f) && Near(startX, 0),
@@ -212,6 +216,31 @@ static void MovementTests() {
     } else {
         Check(false, "song-synced script parses");
     }
+
+    auto instant = ParseMovementScript(R"({"loop":false,"frames":[{"position":{"x":1}},{"position":{"x":2}}]})");
+    if (instant) {
+        MovementPlayer player(&*instant);
+        reached = -1;
+        player.Update(.01f, std::nullopt, onReached);
+        Check(reached == 1, "zero-duration scripts reach the last keyframe");
+        reached = -1;
+        player.Update(.01f, std::nullopt, onReached);
+        Check(reached == -1, "zero-duration scripts finish once without repeated callbacks");
+    } else Check(false, "zero-duration script parses");
+
+    auto zoom = ParseMovementScript(R"({"syncToSong":true,"loop":false,"frames":[{}, {"FOV":60,"duration":4}]})");
+    if (zoom) {
+        MovementPlayer player(&*zoom);
+        float fromFov = 90;
+        auto reachedFov = [&](int i, bool reset) {
+            if (reset) fromFov = 90;
+            if (zoom->frames[i].fov > 0) fromFov = zoom->frames[i].fov;
+        };
+        player.Update(0, 5, reachedFov);
+        auto active = player.Update(0, 2, reachedFov);
+        Check(active && Near(fromFov + (60 - fromFov) * active->second, 75),
+              "backward seek restores base FOV when the starting keyframe leaves it unset");
+    } else Check(false, "zoom script parses");
 
     // The studio's scrubbing and saving.
     auto at = [&](float t) { return ScriptPointAt(*s, t); };

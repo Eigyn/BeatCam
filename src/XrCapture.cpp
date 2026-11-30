@@ -31,7 +31,8 @@ namespace {
     using XrSwapchain = struct XrSwapchain_T*;
     using XrVoidFunction = void (*)();
 
-    constexpr XrStructureType kTypeExtensionProperties = 2, kTypeSwapchainCreateInfo = 9, kTypeLayerProjection = 35,
+    constexpr XrStructureType kTypeExtensionProperties = 2, kTypeSystemGetInfo = 4, kTypeSystemProperties = 5,
+                              kTypeSwapchainCreateInfo = 9, kTypeLayerProjection = 35,
                               kTypeLayerQuad = 36, kTypeReferenceSpaceCreateInfo = 37, kTypeImageAcquireInfo = 55,
                               kTypeImageWaitInfo = 56, kTypeImageReleaseInfo = 57, kTypeImageOpenGLES = 1000024002,
                               kTypeSecureContent = 1000072000;
@@ -121,6 +122,20 @@ namespace {
         char extensionName[128];
         uint32_t extensionVersion;
     };
+    struct XrSystemGetInfo {
+        XrStructureType type;
+        void const* next;
+        int32_t formFactor;
+    };
+    struct XrSystemProperties {
+        XrStructureType type;
+        void* next;
+        uint64_t systemId;
+        uint32_t vendorId;
+        char systemName[256];
+        struct { uint32_t maxSwapchainImageHeight, maxSwapchainImageWidth, maxLayerCount; } graphicsProperties;
+        struct { uint32_t orientationTracking, positionTracking; } trackingProperties;
+    };
 
     struct {
         XrResult (*getProcAddr)(XrInstance, char const*, XrVoidFunction*);
@@ -173,14 +188,44 @@ namespace BeatCam::XrCapture {
             XrSpace view = nullptr;
             XrSwapchain swapchain = nullptr;
             std::vector<uint32_t> images;
+            XrSwapchain blackSwapchain = nullptr;
+            std::vector<uint32_t> blackImages;
             int width = 0, height = 0;
             bool portrait = false;
             bool hasImage = false, failed = false, logged = false;
+            uint32_t maxLayerCount = 0;
             std::vector<FrameLayer> layers;
             std::vector<XrLayerHeader const*> submit;
             std::vector<XrSecureContent> secure;
             std::vector<std::pair<void const*, XrFlags64>> saved;
         } out;
+
+        bool Draw(XrSwapchain swapchain, std::vector<uint32_t> const& images, int width, int height,
+                  std::vector<FrameLayer> const& layers);
+
+        bool CreateSwapchain(XrSession session, int width, int height, XrSwapchain& swapchain, std::vector<uint32_t>& textures) {
+            XrSwapchainCreateInfo info{kTypeSwapchainCreateInfo, nullptr, 0, kUsageColorAttachment | kUsageSampled,
+                                       GL_SRGB8_ALPHA8, 1, uint32_t(width), uint32_t(height), 1, 1, 1};
+            if (auto r = xr.createSwapchain(session, &info, &swapchain); r < 0) {
+                ERROR("Capture: could not create a {}x{} swapchain ({})", width, height, r);
+                swapchain = nullptr;
+                return false;
+            }
+            uint32_t count = 0;
+            if (xr.enumerateImages(swapchain, 0, &count, nullptr) >= 0 && count > 0) {
+                std::vector<XrSwapchainImageGLES> images(count, {kTypeImageOpenGLES, nullptr, 0});
+                if (xr.enumerateImages(swapchain, count, &count, images.data()) >= 0 && count > 0) {
+                    textures.clear();
+                    for (uint32_t i = 0; i < count; ++i) textures.push_back(images[i].image);
+                    INFO("Capture: {}x{} swapchain with {} images", width, height, count);
+                    return true;
+                }
+            }
+            ERROR("Capture: could not enumerate swapchain images");
+            xr.destroySwapchain(swapchain);
+            swapchain = nullptr;
+            return false;
+        }
 
         bool Prepare(XrSession session, int width, int height) {
             if (session != out.session) {
@@ -188,6 +233,7 @@ namespace BeatCam::XrCapture {
                 out.session = session;
                 out.view = nullptr;
                 out.swapchain = nullptr;
+                out.blackSwapchain = nullptr;
                 out.hasImage = false;
             }
             if (!out.view) {
@@ -198,44 +244,41 @@ namespace BeatCam::XrCapture {
                     return false;
                 }
             }
+            if (!out.blackSwapchain) {
+                if (!CreateSwapchain(session, 2, 2, out.blackSwapchain, out.blackImages)) return false;
+                if (!Draw(out.blackSwapchain, out.blackImages, 2, 2, {})) {
+                    xr.destroySwapchain(out.blackSwapchain);
+                    out.blackSwapchain = nullptr;
+                    return false;
+                }
+                INFO("Capture: headset-only black backing ready");
+            }
             if (out.swapchain && (out.width != width || out.height != height)) {
                 xr.destroySwapchain(out.swapchain);
                 out.swapchain = nullptr;
                 out.hasImage = false;
             }
             if (!out.swapchain) {
-                XrSwapchainCreateInfo info{kTypeSwapchainCreateInfo, nullptr, 0, kUsageColorAttachment | kUsageSampled,
-                                           GL_SRGB8_ALPHA8, 1, uint32_t(width), uint32_t(height), 1, 1, 1};
-                if (auto r = xr.createSwapchain(session, &info, &out.swapchain); r < 0) {
-                    ERROR("Capture: could not create a {}x{} swapchain ({})", width, height, r);
-                    out.swapchain = nullptr;
-                    return false;
-                }
-                uint32_t count = 0;
-                xr.enumerateImages(out.swapchain, 0, &count, nullptr);
-                std::vector<XrSwapchainImageGLES> images(count, {kTypeImageOpenGLES, nullptr, 0});
-                xr.enumerateImages(out.swapchain, count, &count, images.data());
-                out.images.clear();
-                for (auto const& image : images) out.images.push_back(image.image);
+                if (!CreateSwapchain(session, width, height, out.swapchain, out.images)) return false;
                 out.width = width;
                 out.height = height;
-                INFO("Capture: {}x{} swapchain with {} images", width, height, count);
             }
             return true;
         }
 
-        bool Draw() {
+        bool Draw(XrSwapchain swapchain, std::vector<uint32_t> const& images, int width, int height,
+                  std::vector<FrameLayer> const& layers) {
             uint32_t index = 0;
             XrBase const acquire{kTypeImageAcquireInfo, nullptr};
-            if (auto r = xr.acquireImage(out.swapchain, &acquire, &index); r < 0) {
+            if (auto r = xr.acquireImage(swapchain, &acquire, &index); r < 0) {
                 ERROR("Capture: could not acquire a swapchain image ({})", r);
                 return false;
             }
             XrImageWaitInfo const wait{kTypeImageWaitInfo, nullptr, kInfiniteDuration};
-            bool ok = xr.waitImage(out.swapchain, &wait) >= 0 && index < out.images.size() &&
-                      RenderBridge::DrawLayers(out.images[index], out.width, out.height, out.layers);
+            bool ok = xr.waitImage(swapchain, &wait) >= 0 && index < images.size() &&
+                      RenderBridge::DrawLayers(images[index], width, height, layers);
             XrBase const release{kTypeImageReleaseInfo, nullptr};
-            xr.releaseImage(out.swapchain, &release);
+            xr.releaseImage(swapchain, &release);
             if (!ok) ERROR("Capture: could not draw the frame into the swapchain");
             return ok;
         }
@@ -251,6 +294,13 @@ namespace BeatCam::XrCapture {
     }
 
     MAKE_HOOK_NO_CATCH(EndFrame, nullptr, XrResult, XrSession session, XrFrameEndInfo const* info) {
+        if (info->layerCount == 0 || out.maxLayerCount < 2 || info->layerCount > out.maxLayerCount - 2)
+            return EndFrame(session, info);
+        auto const bottom = info->layers[0];
+        // Loading quads leave our head-locked image uncovered; only a game projection can hide it.
+        if (bottom->type != kTypeLayerProjection ||
+            ((bottom->layerFlags & kBlendSourceAlpha) && (bottom->layerFlags & kUnpremultipliedAlpha)))
+            return EndFrame(session, info);
         bool active, fresh;
         {
             std::lock_guard lock(mutex);
@@ -275,7 +325,7 @@ namespace BeatCam::XrCapture {
                 height = pending.height;
                 out.portrait = pending.portrait;
             }
-            if (!Prepare(session, width, height) || !Draw()) {
+            if (!Prepare(session, width, height) || !Draw(out.swapchain, out.images, out.width, out.height, out.layers)) {
                 out.failed = true;
                 return EndFrame(session, info);
             }
@@ -292,12 +342,24 @@ namespace BeatCam::XrCapture {
         float const scale = std::max(halfWidth, halfHeight * out.width / out.height) * 2 * kDistance * kMargin;
         XrLayerQuad quad{kTypeLayerQuad, nullptr, 0, out.view, 0, {out.swapchain, {0, 0, out.width, out.height}, 0},
                          {{0, 0, 0, 1}, {0, kDistance * recorderCenterY.load(), -kDistance}}, scale, scale * out.height / out.width};
-        // Back to front: BeatCam's frame first, then the game's layers, each hidden from capture.
+        // The head-locked backing hides capture even when a stalled game projection is reprojected away.
+        XrSecureContent blackSecure{kTypeSecureContent, nullptr, kSecureContentExclude};
+        XrLayerQuad backing = quad;
+        backing.next = &blackSecure;
+        backing.subImage = {out.blackSwapchain, {0, 0, 2, 2}, 0};
+        backing.width *= 1.05f;
+        backing.height *= 1.05f;
+        // Back to front: capture, headset-only black, then the game's headset-only layers.
         out.submit.assign(1, reinterpret_cast<XrLayerHeader const*>(&quad));
+        out.submit.push_back(reinterpret_cast<XrLayerHeader const*>(&backing));
         out.secure.resize(info->layerCount);
         out.saved.resize(info->layerCount);
         for (uint32_t i = 0; i < info->layerCount; ++i) {
             auto layer = const_cast<XrLayerHeader*>(info->layers[i]);
+            if (std::find(info->layers, info->layers + i, layer) != info->layers + i) {
+                out.submit.push_back(layer);
+                continue;
+            }
             out.saved[i] = {layer->next, layer->layerFlags};
             out.secure[i] = {kTypeSecureContent, layer->next, kSecureContentExclude};
             layer->next = &out.secure[i];
@@ -315,6 +377,7 @@ namespace BeatCam::XrCapture {
         // The game owns these layers; give them back as they were.
         for (uint32_t i = 0; i < info->layerCount; ++i) {
             auto layer = const_cast<XrLayerHeader*>(info->layers[i]);
+            if (std::find(info->layers, info->layers + i, layer) != info->layers + i) continue;
             layer->next = out.saved[i].first;
             layer->layerFlags = out.saved[i].second;
         }
@@ -356,7 +419,10 @@ namespace BeatCam::XrCapture {
                 return f != nullptr;
             };
             XrResult (*endFrame)(XrSession, XrFrameEndInfo const*) = nullptr;
+            XrResult (*getSystem)(XrInstance, XrSystemGetInfo const*, uint64_t*) = nullptr;
+            XrResult (*getSystemProperties)(XrInstance, uint64_t, XrSystemProperties*) = nullptr;
             if (!get(xr.enumerateExtensions, nullptr, "xrEnumerateInstanceExtensionProperties") ||
+                !get(getSystem, instance, "xrGetSystem") || !get(getSystemProperties, instance, "xrGetSystemProperties") ||
                 !get(endFrame, instance, "xrEndFrame") || !get(xr.createSwapchain, instance, "xrCreateSwapchain") ||
                 !get(xr.destroySwapchain, instance, "xrDestroySwapchain") ||
                 !get(xr.enumerateImages, instance, "xrEnumerateSwapchainImages") ||
@@ -364,6 +430,17 @@ namespace BeatCam::XrCapture {
                 !get(xr.releaseImage, instance, "xrReleaseSwapchainImage") ||
                 !get(xr.createReferenceSpace, instance, "xrCreateReferenceSpace"))
                 return false;
+
+            uint64_t system = 0;
+            XrSystemGetInfo const systemInfo{kTypeSystemGetInfo, nullptr, 1};  // head-mounted display
+            XrSystemProperties properties{kTypeSystemProperties, nullptr};
+            if (getSystem(instance, &systemInfo, &system) < 0 || getSystemProperties(instance, system, &properties) < 0 ||
+                properties.graphicsProperties.maxLayerCount == 0) {
+                ERROR("Capture: could not query the runtime's layer limit");
+                return false;
+            }
+            out.maxLayerCount = properties.graphicsProperties.maxLayerCount;
+            INFO("Capture: runtime permits {} composition layers", out.maxLayerCount);
 
             uint32_t count = 0;
             xr.enumerateExtensions(nullptr, 0, &count, nullptr);

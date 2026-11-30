@@ -81,7 +81,8 @@ namespace BeatCam {
             float v = std::strtof(hi.c_str(), &end);
             if (end != hi.c_str() && !std::isnan(v)) r.max = v;
         }
-        return r.min <= r.max ? r : Range{};
+        return r.min <= r.max && r.min < std::numeric_limits<float>::infinity() &&
+                       r.max > -std::numeric_limits<float>::infinity() ? r : Range{};
     }
 
     std::optional<CameraConfig> ParseCamera(std::string const& name, std::string const& json, std::string* error) {

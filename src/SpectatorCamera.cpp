@@ -454,8 +454,9 @@ namespace BeatCam {
 
         void UpdateMovementScript(View& v, float dt, float songTime) {
             auto const& frames = v.script->frames;
-            auto active = v.player->Update(dt, songTime, [&](int i) {
+            auto active = v.player->Update(dt, songTime, [&](int i, bool reset) {
                 auto const& f = frames[i];
+                if (reset) v.lastFov = v.fov = v.config.fov;
                 v.lastPos = v.scriptPos = Vec(f.position);
                 v.lastRot = v.scriptRot = Euler(f.rotation);
                 if (f.fov > 0) v.lastFov = v.fov = f.fov;

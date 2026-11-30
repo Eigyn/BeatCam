@@ -140,6 +140,11 @@ namespace BeatCam::Ui {
     inline void Choice(UnityEngine::Transform* parent, StringW label, std::string const& hint, std::vector<std::string> options,
                        size_t current, std::function<void(size_t)> onPick) {
         if (options.empty()) return;
+        for (size_t i = 0; i < options.size(); ++i) {
+            auto const name = options[i];
+            for (int suffix = 2; std::find(options.begin(), options.begin() + i, options[i]) != options.begin() + i; ++suffix)
+                options[i] = name + " (" + std::to_string(suffix) + ")";
+        }
         auto values = std::make_shared<std::vector<std::string>>(std::move(options));
         std::vector<std::string_view> labels(values->begin(), values->end());
         auto dropdown = BSML::Lite::CreateDropdown(parent, label, labels[std::min(current, labels.size() - 1)], labels,

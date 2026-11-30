@@ -52,9 +52,10 @@ namespace BeatCam {
     float EaseInOutCubic01(float value);
 
     // Ported from Camera2 Middlewares/MovementScriptProcessor.cs (MIT): walks the keyframes as
-    // time passes. The caller owns the pose: onReached(i) means "now exactly at frame i" (also
+    // time passes. The caller owns the pose: onReached(i, reset) means "now exactly at frame i" (also
     // the start point of the next transition); the returned pair is a transition in progress
-    // (frame index, eased 0..1 progress from the last reached pose).
+    // (frame index, eased 0..1 progress from the last reached pose). reset restores the camera's
+    // base FOV before replaying earlier keyframes after a backward seek.
     class MovementPlayer {
        public:
         explicit MovementPlayer(MovementScript const* script) : script(script) {}
@@ -68,8 +69,13 @@ namespace BeatCam {
             } else {
                 time += deltaTime;
             }
+            if (script->duration <= 0) {
+                if (!finished)
+                    for (int i = 0; i < int(frames.size()); ++i) onReached(i, false);
+                finished = true;
+                return std::nullopt;
+            }
             if (time > script->duration) {
-                if (script->duration <= 0) return std::nullopt;
                 if (!script->loop) {
                     // Play out to the end once, so a frame that skips past it still lands on the
                     // last keyframe (Camera2 stopped where the previous frame was).
@@ -88,19 +94,14 @@ namespace BeatCam {
             for (;;) {
                 // Seeking backwards (song restart, replay scrubbing): step back to the current frame.
                 if (lastTime > time) {
-                    while (index > 0) {
-                        index--;
-                        if (frames[index].startTime <= time) break;
-                    }
-                    // The transition into this frame starts from the frame before it, which the
-                    // caller's cached pose may be past (Camera2 kept the later pose).
-                    if (index > 0) onReached(index - 1);
+                    index = 0;
+                    onReached(0, true);
                     lastTime = time;
                 }
                 auto const& f = frames[index];
                 if (f.startTime > time) break;
                 if (f.transitionEndTime <= time) {
-                    onReached(index);
+                    onReached(index, false);
                 } else {
                     float const progress = (time - f.startTime) / f.duration;
                     active = std::pair{index, f.eased ? EaseInOutCubic01(progress) : progress};
