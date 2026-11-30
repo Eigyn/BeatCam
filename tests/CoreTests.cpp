@@ -262,6 +262,10 @@ static void CanvasTests() {
     using namespace CanvasLayout;
     Check(Nearest(720).height == 720 && Nearest(480).height == 720 && Nearest(1440).height == 1440, "presets by height");
     Check(Nearest(900).height == 720 && Nearest(1260).height == 1080 && Nearest(1300).height == 1440, "closest preset, lower on a tie");
+    auto const alone = Enlarge({.7f, .7f, .25f, .25f});
+    Check(Near(alone.x, 0) && Near(alone.y, 0) && Near(alone.width, 1) && Near(alone.height, 1), "a corner camera enlarged fills the canvas");
+    auto const tall = Enlarge({0, 0, .2f, .4f});
+    Check(Near(tall.height, 1) && Near(tall.width, .5f) && Near(tall.x, .25f) && Near(tall.y, 0), "an enlarged camera keeps its shape, centered");
 
     Area const legacy = Fit({1.5f, -0.5f, 1.8f, 0.4f});
     Check(Near(legacy.width, 1) && Near(legacy.x, 0) && Near(legacy.y, 0) && Near(legacy.height, 0.4f), "oversized legacy area fits, then shifts in");

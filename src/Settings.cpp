@@ -263,6 +263,7 @@ namespace BeatCam::Settings {
         SafePtrUnity<HMUI::CurvedTextMeshPro> statusText;
         SafePtrUnity<HMUI::CurvedTextMeshPro> layerText;  // the camera list's layer value
         bool displayRevealed = false;                      // Move Display shows the Display sub tab from then on
+        bool soloSelected = false;                         // Show Selected Cam: the monitor shows only the selected camera
         // Display's X, Y, Width and Height, refreshed in place when the selection changes.
         std::array<SafePtrUnity<BSML::SliderSetting>, 4> displayControls;
         // Seconds until the menu output catches up with camera edits, or below 0 for none. A slider
@@ -328,13 +329,21 @@ namespace BeatCam::Settings {
             selected = name;
             Report("");
             ShowLayer();
-            SelectPreviewCamera(name);
+            if (soloSelected) rebuildPreview = true;  // the monitor shows the new camera alone
+            else SelectPreviewCamera(name);
             ShowTitle();
             if (OnDisplayTab() && RefreshDisplay()) return;
             if (page == Page::Cameras || page == Page::Scenes) rebuild = true;
         }
 
         bool OnDisplayTab() const { return page == Page::Cameras && CameraTab(subTab[int(Page::Cameras)]) == CameraTab::Display; }
+
+        // How the monitor shows a camera: with Show Selected Cam, the selected one alone, grown to fill it.
+        CameraConfig Monitored(CameraConfig camera) const {
+            if (soloSelected) camera.viewRect = CanvasLayout::Enlarge(camera.viewRect);
+            return camera;
+        }
+
         void ShowTitle() {
             auto camera = CurrentCamera();
             if (flow) flow->SetTitle(camera ? "BeatCam - " + camera->name : "BeatCam", HMUI::ViewController::AnimationType::None);
@@ -384,7 +393,7 @@ namespace BeatCam::Settings {
             if (!moving) return;
             moving = false;
             SetMenuCameraGizmo({});
-            if (auto camera = CurrentCamera()) UpdateCameraPreview(*camera);
+            if (auto camera = CurrentCamera()) UpdateCameraPreview(Monitored(*camera));
             SyncMenuOutput(config, setup);
         }
 
@@ -393,13 +402,13 @@ namespace BeatCam::Settings {
             auto camera = UpdateCamera(selected, change);
             if (!camera) {
                 Report("Camera changes could not be saved.");
-                if (auto original = CurrentCamera()) UpdateCameraPreview(*original);
+                if (auto original = CurrentCamera()) UpdateCameraPreview(Monitored(*original));
                 rebuild = true;
                 return false;
             }
             auto it = std::ranges::find(setup.cameras, selected, &CameraConfig::name);
             if (it != setup.cameras.end()) *it = *camera;
-            UpdateCameraPreview(*camera);
+            UpdateCameraPreview(Monitored(*camera));
             // Recordings and streams show the output even with the preview hidden.
             if (!moved || !MoveMenuOutputCamera(*camera)) outputSync = .25f;
             Report("");
@@ -609,6 +618,14 @@ namespace BeatCam::Settings {
             for (auto const& camera : setup.cameras) names.push_back(camera.name);
             auto const picked = std::ranges::find(setup.cameras, selected, &CameraConfig::name);
             bool const hasCamera = picked != setup.cameras.end();
+            auto solo = Button(root, soloSelected ? "Show All Cams" : "Show Selected Cam", .02f, 1, .66f, 1.13f, [this] {
+                StopMoving();  // the monitor and its handle are rebuilt
+                soloSelected = !soloSelected;
+                rebuildPreview = rebuildList = true;  // and the button relabeled
+            });
+            solo->set_interactable(hasCamera);
+            Hint(solo, soloSelected ? "Show every camera on the preview again, as the video stacks them."
+                                    : "Show only the selected camera on the preview, filling it.");
             List(Panel(root, .02f, .03f, .66f, .82f), names, hasCamera ? int(picked - setup.cameras.begin()) : -1, [this](int index) {
                 if (index >= 0 && size_t(index) < setup.cameras.size()) Select(setup.cameras[index].name);
             });
@@ -656,7 +673,9 @@ namespace BeatCam::Settings {
             RemovePanel(previewPanel);
             auto root = Panel(previewView->get_transform(), -.06f, .03f, 1.06f, .97f);
             previewPanel = root->get_gameObject();
-            OpenCameraPreview(root, config, setup, selected);
+            auto shown = setup;
+            if (auto camera = CurrentCamera(); camera && soloSelected) shown.cameras = {Monitored(*camera)};
+            OpenCameraPreview(root, config, shown, selected);
             ShowTitle();  // the title bar names the highlighted camera
         }
 

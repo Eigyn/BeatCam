@@ -63,6 +63,17 @@ namespace BeatCam::CanvasLayout {
         return a;
     }
 
+    // The area grown to fill the canvas with its shape kept, centered: one camera shown alone.
+    constexpr Area Enlarge(Area a) {
+        a = Fit(a);
+        float const scale = 1 / (a.width > a.height ? a.width : a.height);
+        a.width *= scale;
+        a.height *= scale;
+        a.x = (1 - a.width) / 2;
+        a.y = (1 - a.height) / 2;
+        return a;
+    }
+
     struct Pixels {
         int x, y, width, height;
     };
