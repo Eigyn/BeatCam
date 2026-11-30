@@ -361,6 +361,10 @@ namespace BeatCam {
             return {rt, rect};
         }
 
+        // The headset camera must draw BeatCam's HMD-only layer (world preview, camera handle); the
+        // menu's camera leaves it out. Spectator cameras still drop it in BuildCullingMask.
+        void ShowHmdOnlyLayer(Camera* main) { main->set_cullingMask(main->get_cullingMask() | Bit(Layer::HmdOnly)); }
+
         void ConfigureCamera(Camera* cam, CameraConfig const& c, Camera* main, RenderTexture* target) {
             cam->set_targetTexture(target);
             cam->set_forceIntoRenderTexture(true);
@@ -528,6 +532,7 @@ namespace BeatCam {
             menuPreview->state = new MenuPreviewState;
             menuPreview->state->main = main;
             menuPreview->state->output.head = main->get_transform();
+            ShowHmdOnlyLayer(main);
             return menuPreview->state;
         }
 
@@ -860,6 +865,7 @@ namespace BeatCam {
                     state->waiting = false;
                     state->main = main;
                     state->output.head = main->get_transform();
+                    ShowHmdOnlyLayer(main);
                     RestoreMenuOutput();
                 } else if ((state->waitTime += Time::get_unscaledDeltaTime()) > 10) {
                     WARNING("The menu camera did not come back; menu cameras start with the main menu");
@@ -953,6 +959,7 @@ namespace BeatCam {
             return;
         }
         s.head = main->get_transform();
+        ShowHmdOnlyLayer(main);
         lastLevelCamera = main;
         if (song) {
             // Recordings hold the game audio back by this (see Recording::PushAudio), also later

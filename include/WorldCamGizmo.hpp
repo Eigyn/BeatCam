@@ -20,6 +20,8 @@ namespace BeatCam {
         Change Update();
 
        private:
+        void Highlight(bool on);
+
         struct Hand {
             SafePtrUnity<GlobalNamespace::VRController> controller;
             bool armed = false;
@@ -29,6 +31,7 @@ namespace BeatCam {
         SafePtrUnity<UnityEngine::Material> materials[2];  // body, lens
         Hand hands[2];
         int grabbed = -1;
+        bool highlighted = false;
         UnityEngine::Vector3 localPosition{0, 0, 0};
         UnityEngine::Quaternion localRotation{0, 0, 0, 1};
     };

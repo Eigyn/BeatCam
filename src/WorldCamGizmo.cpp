@@ -16,7 +16,10 @@ using namespace UnityEngine;
 
 namespace BeatCam {
     namespace {
-        // A primitive's default material draws nothing in the game on Quest; BSML's screen handle
+        // Alpha 0: no bloom glow. kAimed: a controller points at the handle.
+        Color const kBody(0.6f, 0.6f, 0.65f, 0), kLens(0.2f, 0.6f, 1, 0), kAimed(1, 0.8f, 0.2f, 0);
+
+        // Unity's default primitive material may be stripped from the game; BSML's screen handle
         // uses this game shader instead.
         Shader* GlowingShader() {
             for (auto shader : Resources::FindObjectsOfTypeAll<Shader*>())
@@ -36,14 +39,20 @@ namespace BeatCam {
             transform->set_localScale(scale);
             transform->set_localRotation(rotation);
         }
+
+        // The menu laser hangs off the view anchor; the tracked pose points about 20° away (BSML's
+        // screen handle grabs with the anchor too).
+        Transform* Aim(GlobalNamespace::VRController* control) {
+            if (auto anchor = control->get_viewAnchorTransform()) return anchor.ptr();
+            return control->get_transform();
+        }
     }
 
     WorldCamGizmo::WorldCamGizmo(UnityEngine::Pose pose) {
         handle = GameObject::New_ctor("BeatCam Camera Handle");
         handle->set_layer(Layer::HmdOnly);
         if (auto shader = GlowingShader()) {
-            // Alpha 0: no bloom glow.
-            Color const colors[]{Color(0.6f, 0.6f, 0.65f, 0), Color(0.2f, 0.6f, 1, 0)};
+            Color const colors[]{kBody, kLens};
             for (int i = 0; i < 2; ++i) {
                 materials[i] = Material::New_ctor(shader);
                 materials[i]->SetColor("_Color", colors[i]);
@@ -80,12 +89,17 @@ namespace BeatCam {
             Object::Destroy(handle.ptr());
         }
         for (auto& material : materials)
-            if (material) Object::Destroy(material.ptr());
-    }
+            if (material) Object::Destroy(material.ptr());    }
 
     UnityEngine::Pose WorldCamGizmo::Pose() const {
         auto root = handle->get_transform();
         return UnityEngine::Pose(root->get_position(), root->get_rotation());
+    }
+
+    void WorldCamGizmo::Highlight(bool on) {
+        if (on == highlighted || !materials[0]) return;
+        highlighted = on;
+        materials[0]->SetColor("_Color", on ? kAimed : kBody);
     }
 
     void WorldCamGizmo::SetPose(UnityEngine::Pose pose) {
@@ -100,31 +114,39 @@ namespace BeatCam {
                 grabbed = -1;
                 return Change::Released;
             }
-            auto const rotation = control->get_rotation();
+            auto const aim = Aim(control);
+            auto const rotation = aim->get_rotation();
             handle->get_transform()->SetPositionAndRotation(
-                Vector3::op_Addition(control->get_position(), Quaternion::op_Multiply(rotation, localPosition)),
+                Vector3::op_Addition(aim->get_position(), Quaternion::op_Multiply(rotation, localPosition)),
                 Quaternion::op_Multiply(rotation, localRotation));
             return Change::Moving;
         }
 
         auto const pose = Pose();
+        bool aimed = false;
         for (int i = 0; i < 2; ++i) {
             auto& hand = hands[i];
             auto control = hand.controller ? hand.controller.ptr() : nullptr;
             if (!control || !control->get_poseValid()) continue;
+            auto const aim = Aim(control);
+            auto const delta = Vector3::op_Subtraction(pose.position, aim->get_position());
+            float const distance = Vector3::Dot(delta, aim->get_forward());
+            float const offAxis2 = Vector3::Dot(delta, delta) - distance * distance;
+            bool const onHandle = distance >= 0 && distance <= 8 && offAxis2 <= 0.20f * 0.20f;
+            aimed |= onHandle;
             float const trigger = control->get_triggerValue();
             if (trigger < 0.35f) hand.armed = true;
             if (trigger < 0.7f || !hand.armed) continue;
             hand.armed = false;
-            auto const delta = Vector3::op_Subtraction(pose.position, control->get_position());
-            float const distance = Vector3::Dot(delta, control->get_forward());
-            if (distance < 0 || distance > 8 || Vector3::Dot(delta, delta) - distance * distance > 0.20f * 0.20f) continue;
-            auto const inverse = Quaternion::Inverse(control->get_rotation());
+            if (!onHandle) continue;
+            auto const inverse = Quaternion::Inverse(aim->get_rotation());
             localPosition = Quaternion::op_Multiply(inverse, delta);
             localRotation = Quaternion::op_Multiply(inverse, pose.rotation);
             grabbed = i;
+            Highlight(true);
             return Change::Moving;
         }
+        Highlight(aimed);
         return Change::Idle;
     }
 }
