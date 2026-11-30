@@ -337,17 +337,12 @@ namespace BeatCam {
             return {.5f - half, .5f + half};
         }
 
-        std::pair<RenderTexture*, FrameLayer> CreateTexture(FrameLayer rect, bool encoder, bool menu = false) {
-            RenderTexture* rt;
-            if (menu) {
-                // The game can use camera alpha for effects. A menu monitor displays the
-                // rendered RGB as an opaque image, like the encoder, regardless of that alpha.
-                auto const format = SystemInfo::SupportsRenderTextureFormat(RenderTextureFormat::RGB111110Float) ?
-                                    RenderTextureFormat::RGB111110Float : RenderTextureFormat::RGB565;
-                rt = RenderTexture::New_ctor(rect.width, rect.height, 24, format);
-            } else {
-                rt = RenderTexture::New_ctor(rect.width, rect.height, 24);
-            }
+        std::pair<RenderTexture*, FrameLayer> CreateTexture(FrameLayer rect, bool encoder) {
+            // The game writes glow into camera alpha, which a preview would draw as black. No alpha
+            // channel: previews show the rendered RGB as an opaque image, like the encoder.
+            auto const format = SystemInfo::SupportsRenderTextureFormat(RenderTextureFormat::RGB111110Float) ?
+                                RenderTextureFormat::RGB111110Float : RenderTextureFormat::RGB565;
+            auto rt = RenderTexture::New_ctor(rect.width, rect.height, 24, format);
             // No MSAA: the encoder samples this texture directly, and an MSAA target has no
             // single texture to sample.
             rt->set_antiAliasing(1);
@@ -552,7 +547,7 @@ namespace BeatCam {
             view.camera->set_rect(Rect(0, 0, 1, 1));
             view.camera->ResetProjectionMatrix();
             view.camera->ResetWorldToCameraMatrix();
-            auto [texture, layer] = CreateTexture(rect, capture, true);
+            auto [texture, layer] = CreateTexture(rect, capture);
             view.texture = texture;
             view.layer = layer;
             ConfigureCamera(view.camera.ptr(), config, main, texture);
@@ -779,7 +774,7 @@ namespace BeatCam {
             RenderTexture* previous = nullptr;
             if (rect.width != view->layer.width || rect.height != view->layer.height) {
                 previous = view->texture.ptr();
-                auto [texture, layer] = CreateTexture(rect, false, true);
+                auto [texture, layer] = CreateTexture(rect, false);
                 view->texture = texture;
                 view->layer = layer;
             } else {
