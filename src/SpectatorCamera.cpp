@@ -111,7 +111,7 @@ namespace BeatCam {
         std::shared_ptr<Recording> recording;
         std::unique_ptr<PreviewScreen> outputPreview;
         FramePacer pacer;
-        bool gamePaused = false;
+        bool songStopped = false;
         bool resumeAfterAppPause = false;
         // Frame-time stats, logged every 30 s.
         std::vector<float> frameTimes;
@@ -1098,7 +1098,7 @@ namespace BeatCam {
     void SpectatorCamera::BeginRecording() {
         state->recording = StartRecording(state->config);
         if (state->recording && audioTap) SetAudioTarget(state->recording);
-        state->gamePaused = false;
+        state->songStopped = false;
     }
 
     void SpectatorCamera::EndRecording(bool immediate) {
@@ -1118,16 +1118,18 @@ namespace BeatCam {
             s.windowTime += dt;
             if (s.windowTime >= 30.0f) LogStats(s);
 
-            // Pausing the game pauses the recording, so the file has no pause-menu gap. The cameras
-            // stay live for the preview and the headset's capture, with movement scripts held.
-            bool const paused = song && song->get_state() != GlobalNamespace::AudioTimeSyncController_State::Playing;
-            if (paused != s.gamePaused) {
-                s.gamePaused = paused;
-                if (s.recording) s.recording->SetPaused(paused);
+            // The recording keeps the pause menu, voice included; only the stretches before the song
+            // starts and after it ends are cut. Movement scripts hold whenever the song isn't playing.
+            auto const songState = song ? song->get_state() : GlobalNamespace::AudioTimeSyncController_State::Playing;
+            bool const paused = songState != GlobalNamespace::AudioTimeSyncController_State::Playing;
+            bool const stopped = songState == GlobalNamespace::AudioTimeSyncController_State::Stopped;
+            if (stopped != s.songStopped) {
+                s.songStopped = stopped;
+                if (s.recording) s.recording->SetPaused(stopped);
             }
             if (s.recording && !s.recording->AcceptsVideoFrames()) EndRecording(false);
             bool const live = s.outputPreview || kReplaceCapture;
-            if ((paused && !live) || (!s.recording && !live) || s.views.empty()) {
+            if ((stopped && !live) || (!s.recording && !live) || s.views.empty()) {
                 s.pacer.sinceDraw = 0;
                 return;
             }
@@ -1153,7 +1155,7 @@ namespace BeatCam {
             s.renders++;
             FeedManualRecording(layers, s.config);  // pauses included
             if (kReplaceCapture) XrCapture::Show(layers, s.config.width, s.config.height, s.config.portrait);
-            if (s.recording && !paused)
+            if (s.recording && !stopped)
                 RenderBridge::QueueFrame(s.recording, InFrame(std::move(layers), RecordingFrame(s.config)), s.recording->VideoFramePtsNs());
         });
     }
