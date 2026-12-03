@@ -28,6 +28,9 @@ namespace BeatCam {
     void OpenCameraPreview(UnityEngine::Transform* parent, Config const& config, CameraSetup const& setup, std::string const& selected);
     // A camera's settings changed. A camera that only moved keeps its texture.
     void UpdateCameraPreview(CameraConfig const& camera);
+    // A camera's area while it is dragged: the monitor shows it there at once, its picture stretched
+    // until UpdateCameraPreview gives it a texture of the new size.
+    void PreviewCameraArea(CameraConfig const& camera);
     void SelectPreviewCamera(std::string const& name);
     void CloseCameraPreview();
     void StopMenuPreviews();

@@ -209,7 +209,7 @@ namespace BeatCam {
             RecordingSettings s{frame.width, frame.height, c.fps, c.bitrate, c.audio || c.microphone, AudioSettings::get_outputSampleRate(), ""};
             s.gameAudio = c.audio;
             s.microphone = c.microphone;
-            Recording::SetVolumes(c.gameVolume / 100.0f, c.microphoneVolume / 100.0f);
+            Recording::SetVolumes(c.audio ? c.gameVolume / 100.0f : 0, c.microphone ? c.microphoneVolume / 100.0f : 0);
             std::string const file = "/BeatCam_" + Timestamp() + ".mp4";
             s.path = c.outputDir + file;
             if (auto r = Recording::Start(s)) return r;
@@ -340,6 +340,10 @@ namespace BeatCam {
             return {.5f - half, .5f + half};
         }
 
+        uint32_t NativeName(RenderTexture* texture) {
+            return uint32_t(reinterpret_cast<uintptr_t>(static_cast<void*>(texture->GetNativeTexturePtr().m_value)));
+        }
+
         std::pair<RenderTexture*, FrameLayer> CreateTexture(FrameLayer rect, bool encoder) {
             // The game writes glow into camera alpha, which a preview would draw as black. No alpha
             // channel: previews show the rendered RGB as an opaque image, like the encoder.
@@ -351,8 +355,7 @@ namespace BeatCam {
             rt->set_antiAliasing(1);
             rt->set_useMipMap(false);
             rt->Create();
-            if (encoder)
-                rect.texture = uint32_t(reinterpret_cast<uintptr_t>(static_cast<void*>(rt->GetNativeTexturePtr().m_value)));
+            if (encoder) rect.texture = NativeName(rt);
             // In a linear-color-space game every target samples as linear (sRGB ones decode, float
             // and plain ones store linear); in a gamma game all of them hold sRGB-encoded values.
             rect.linear = QualitySettings::get_activeColorSpace() == ColorSpace::Linear;
@@ -380,13 +383,21 @@ namespace BeatCam {
         }
 
         // Views in drawing order, low layers first and equal layers by name, as CamerasFor orders a
-        // scene; the list itself keeps its order (views don't move).
-        std::vector<View const*> ByLayer(std::vector<View> const& views) {
-            std::vector<View const*> order;
-            for (auto const& v : views) order.push_back(&v);
-            std::ranges::sort(order, [](View const* a, View const* b) {
+        // scene; the list itself keeps its order (views don't move). shownOnly: without the ones the
+        // views drawn over them hide completely, which needn't render or go into a video.
+        template <typename Views>
+        auto ByLayer(Views& views, bool shownOnly = false) {
+            std::vector<decltype(&views.front())> order;
+            for (auto& v : views) order.push_back(&v);
+            std::ranges::sort(order, [](auto a, auto b) {
                 return std::tie(a->config.layer, a->config.name) < std::tie(b->config.layer, b->config.name);
             });
+            if (shownOnly) {
+                std::vector<CanvasLayout::Pixels> rects;
+                for (auto v : order) rects.push_back({v->layer.x, v->layer.y, v->layer.width, v->layer.height});
+                for (size_t i = order.size(); i-- > 0;)
+                    if (CanvasLayout::Covered(rects[i], std::span(rects).subspan(i + 1))) order.erase(order.begin() + i);
+            }
             return order;
         }
 
@@ -512,11 +523,22 @@ namespace BeatCam {
             if (c.orthographic) v.camera->set_orthographicSize(v.fov * 0.0333f);
         }
 
+        // Draws the view's camera into its texture. Unity drops render textures with a lost graphics
+        // context (an app pause can take it) and makes them again under new GL names, which capture
+        // samples by, so a lost one is made again here and its new name taken.
+        void RenderView(View& v) {
+            if (!v.texture->IsCreated()) {
+                v.texture->Create();
+                if (v.layer.texture) v.layer.texture = NativeName(v.texture.ptr());
+            }
+            v.camera->Render();
+        }
+
         // A new texture shows leftover GPU memory until the camera first draws into it, so a
         // preview renders once before it is shown.
         void RenderNow(SpectatorState& s, View& v) {
             UpdateView(s, v, 0, 0);
-            v.camera->Render();
+            RenderView(v);
         }
 
         SafePtrUnity<MenuPreviewRunner> menuPreview;
@@ -597,7 +619,7 @@ namespace BeatCam {
         void ShowMenuCapture(SpectatorState const& output) {
             if (!kReplaceCapture || output.views.empty()) return;
             std::vector<FrameLayer> layers;
-            for (auto view : ByLayer(output.views)) layers.push_back(view->layer);
+            for (auto view : ByLayer(output.views, true)) layers.push_back(view->layer);
             FeedManualRecording(layers, output.config);
             XrCapture::Show(std::move(layers), output.config.width, output.config.height, output.config.portrait);
         }
@@ -804,6 +826,15 @@ namespace BeatCam {
         });
     }
 
+    void PreviewCameraArea(CameraConfig const& camera) {
+        Guard("Moving a camera on the BeatCam monitor", [&] {
+            if (!menuPreview || !menuPreview->state->monitor) return;
+            auto& state = *menuPreview->state;
+            auto const [width, height] = MonitorSize(state.monitorConfig);
+            state.monitor->MoveLayer(camera.name, TextureRect(camera, width, height));
+        });
+    }
+
     void SelectPreviewCamera(std::string const& name) {
         Guard("Highlighting the selected camera", [&] {
             if (!menuPreview || !menuPreview->state->monitor) return;
@@ -827,7 +858,8 @@ namespace BeatCam {
             view->layer.y = rect.y;
             view->config.viewRect = camera.viewRect;
             view->config.layer = camera.layer;
-            ShowMenuCapture(output);
+            // The capture and recording take the new layout on the next frame, after it renders any
+            // camera the change uncovered (a covered one isn't rendered).
             if (output.outputPreview) output.outputPreview = ShowOutput(output, false);
             moved = true;
         });
@@ -949,19 +981,22 @@ namespace BeatCam {
             float const step = state->pacer.Step(kReplaceCapture ? output.config.fps : std::min(output.config.fps, 30),
                                                  Time::get_unscaledDeltaTime(), XrCapture::RefreshRate());
             if (step < 0) return;
-            auto render = [&](View& view) {
-                UpdateView(output, view, step, 0);
-                view.camera->Render();
-            };
-            for (auto& view : output.views) render(view);
+            // Every output view keeps following the head, so one a settings change uncovers is in place;
+            // only the ones that show render.
+            for (auto& view : output.views) UpdateView(output, view, step, 0);
+            for (auto view : ByLayer(output.views, true)) RenderView(*view);
             ShowMenuCapture(output);
             if (state->monitor) {
+                // All of them: a Display drag can uncover any camera on the monitor before it is saved.
                 state->monitor->FaceViewer(state->main->get_transform()->get_position());
-                for (auto& view : state->monitorViews) render(view);
+                for (auto& view : state->monitorViews) {
+                    UpdateView(output, view, step, 0);
+                    RenderView(view);
+                }
             }
             // Posed by the studio, so only drawn here.
             if (state->studio) state->studio->FaceViewer(state->main->get_transform()->get_position());
-            for (auto& view : state->studioViews) view.camera->Render();
+            for (auto& view : state->studioViews) RenderView(view);
         });
     }
 
@@ -1072,13 +1107,9 @@ namespace BeatCam {
                 if (auto it = s.setup.scripts.find(name); it != s.setup.scripts.end()) scripts.push_back(&it->second);
             if (!scripts.empty() && cfg.type != CameraType::FirstPerson) {
                 v.script = scripts[std::uniform_int_distribution<size_t>(0, scripts.size() - 1)(random)];
+                // Its first update, before the first render, puts the camera where the script starts:
+                // on its last keyframe if it loops (as the studio previews it), else on its first.
                 v.player.emplace(v.script);
-                // Start on the first keyframe, not the origin: Camera2's camera outlives songs, so
-                // in practice it already sits where the script ended, which is the start pose.
-                auto const& first = v.script->frames.front();
-                v.lastPos = v.scriptPos = Vec(first.position);
-                v.lastRot = v.scriptRot = Euler(first.rotation);
-                if (first.fov > 0) v.fov = v.lastFov = first.fov;
             }
             list += cfg.name + (v.script ? " (scripted) " : " ");
             s.views.push_back(std::move(v));
@@ -1145,11 +1176,11 @@ namespace BeatCam {
             float const songTime = song ? song->_songTime : 0;
             auto const t0 = std::chrono::steady_clock::now();
             std::vector<FrameLayer> layers;
-            for (auto& v : s.views) {
-                if (!v.camera || !v.texture) continue;
-                UpdateView(s, v, step, songTime, paused);
-                v.camera->Render();
-                layers.push_back(v.layer);
+            for (auto v : ByLayer(s.views, true)) {
+                if (!v->camera || !v->texture) continue;
+                UpdateView(s, *v, step, songTime, paused);
+                RenderView(*v);
+                layers.push_back(v->layer);
             }
             s.renderCpuMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             s.renders++;

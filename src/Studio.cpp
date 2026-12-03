@@ -211,7 +211,7 @@ namespace BeatCam::Studio {
             // In the world while a script is open: a grabbable camera per keyframe, its number,
             // the path the script takes and a dot at the playhead.
             std::vector<std::unique_ptr<WorldCamGizmo>> markers;
-            std::vector<MarkerLabel> labels;
+            std::vector<std::unique_ptr<MarkerLabel>> labels;  // boxed: edits move them, and SafePtrUnity can't be reassigned
             SafePtrUnity<LineRenderer> path;
             SafePtrUnity<GameObject> dot;
             SafePtrUnity<Material> pathMaterial, dotMaterial;
@@ -335,7 +335,7 @@ namespace BeatCam::Studio {
 
         void UpdateLabels() {
             for (size_t i = 0; i < work.labels.size(); ++i) {
-                auto& label = work.labels[i];
+                auto& label = *work.labels[i];
                 if (!label.text) continue;
                 label.text->set_text(std::to_string(i + 1));
                 label.text->set_color(int(i) == work.frame ? kHighlight : Color(1, 1, 1, 1));
@@ -350,8 +350,9 @@ namespace BeatCam::Studio {
             // Sampled as playback moves, so eased moves and a looping start show as they will play.
             std::vector<Vector3> points;
             if (s.duration > 0) {
-                int const samples = std::clamp(int(s.duration * 20), 2, 600);
-                for (int k = 0; k <= samples; ++k) points.push_back(PoseAt(s, s.duration * float(k) / float(samples)).first.position);
+                // Clamped before it becomes an int: a long imported timeline times 20 is past an int's range.
+                int const samples = int(std::clamp(s.duration * 20, 2.0f, 600.0f));
+                for (int k = 0; k <= samples; ++k) points.push_back(PoseAt(s, s.duration * (float(k) / float(samples))).first.position);
             } else {
                 for (auto const& f : s.frames) points.push_back(Vec(f.position));
             }
@@ -361,13 +362,30 @@ namespace BeatCam::Studio {
             work.path->SetPositions(array);
         }
 
+        // A keyframe's grabbable camera and its number. Edits add, remove and reorder them one at a time,
+        // as each one costs objects, materials and a canvas to build.
+        void AddMarker(size_t at) {
+            if (!work.editing || at > work.markers.size() || at >= work.script.frames.size()) return;
+            auto const& marker = *work.markers.insert(work.markers.begin() + at, std::make_unique<WorldCamGizmo>(FramePose(work.script.frames[at])));
+            work.labels.insert(work.labels.begin() + at, std::make_unique<MarkerLabel>(NewMarkerLabel(marker->Root())));
+        }
+
+        void RemoveMarker(size_t at) {
+            if (at >= work.markers.size()) return;
+            work.markers.erase(work.markers.begin() + at);  // its number goes with it
+            work.labels.erase(work.labels.begin() + at);
+        }
+
+        void SwapMarkers(size_t a, size_t b) {
+            if (std::max(a, b) >= work.markers.size()) return;
+            std::swap(work.markers[a], work.markers[b]);
+            std::swap(work.labels[a], work.labels[b]);
+        }
+
         void BuildWorld() {
             ClearWorld();
             if (!work.editing) return;
-            for (auto const& f : work.script.frames) {
-                auto& marker = work.markers.emplace_back(std::make_unique<WorldCamGizmo>(FramePose(f)));
-                work.labels.push_back(NewMarkerLabel(marker->Root()));
-            }
+            for (size_t i = 0; i < work.script.frames.size(); ++i) AddMarker(i);
             auto line = GameObject::New_ctor("BeatCam Script Path");
             line->set_layer(Layer::HmdOnly);
             work.path = line->AddComponent<LineRenderer*>();
@@ -409,9 +427,10 @@ namespace BeatCam::Studio {
             work.rebuildCenter = work.rebuildLeft = true;
         }
 
+        // After the markers followed the edit (AddMarker, RemoveMarker, SwapMarkers).
         bool FramesChanged() {
             bool const saved = Save();
-            BuildWorld();
+            RefreshWorld();
             work.rebuildCenter = work.rebuildLeft = work.rebuildRight = true;
             return saved;
         }
@@ -430,6 +449,7 @@ namespace BeatCam::Studio {
             int const to = work.frame + step;
             if (to < 0 || size_t(to) >= frames.size()) return;
             std::swap(frames[work.frame], frames[to]);
+            SwapMarkers(work.frame, to);
             work.frame = to;
             FramesChanged();
         }
@@ -441,6 +461,7 @@ namespace BeatCam::Studio {
                 return;
             }
             frames.erase(frames.begin() + work.frame);
+            RemoveMarker(work.frame);
             FramesChanged();
             SelectFrame(std::min(work.frame, int(frames.size()) - 1));
         }
@@ -455,6 +476,7 @@ namespace BeatCam::Studio {
             if (frame.duration <= 0) frame.duration = 2;
             frames.insert(frames.begin() + work.frame + 1, frame);
             work.frame++;
+            AddMarker(work.frame);
             bool const saved = FramesChanged();
             SelectFrame(work.frame);
             if (saved) Report("Keyframe added. Grab its camera to move it.");
@@ -956,10 +978,10 @@ namespace BeatCam::Studio {
             if (auto head = Camera::get_main()) {
                 auto const eye = head->get_transform()->get_position();
                 for (auto& label : work.labels) {
-                    if (!label.root) continue;
-                    auto const at = label.root->get_position();
+                    if (!label->root) continue;
+                    auto const at = label->root->get_position();
                     Vector3 const away(at.x - eye.x, at.y - eye.y, at.z - eye.z);
-                    if (away.x * away.x + away.y * away.y + away.z * away.z > .0001f) label.root->set_rotation(Quaternion::LookRotation(away));
+                    if (away.x * away.x + away.y * away.y + away.z * away.z > .0001f) label->root->set_rotation(Quaternion::LookRotation(away));
                 }
             }
         }

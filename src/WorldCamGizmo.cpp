@@ -1,5 +1,7 @@
 #include "WorldCamGizmo.hpp"
 
+#include <array>
+
 #include "CullingMask.hpp"
 #include "UnityEngine/Collider.hpp"
 #include "UnityEngine/Color.hpp"
@@ -21,11 +23,38 @@ namespace BeatCam {
         Color const kBody(0.6f, 0.6f, 0.65f, 0), kLens(0.2f, 0.6f, 1, 0), kAimed(1, 0.8f, 0.2f, 0);
 
         // Unity's default primitive material may be stripped from the game; BSML's screen handle
-        // uses this game shader instead.
+        // uses this game shader instead. Found once: a search of every loaded shader for each
+        // handle and line adds up over a script's keyframes.
         Shader* GlowingShader() {
-            for (auto shader : Resources::FindObjectsOfTypeAll<Shader*>())
-                if (shader->get_name() == "Custom/Glowing") return shader;
-            return nullptr;
+            static SafePtrUnity<Shader> found;
+            if (!found)
+                for (auto shader : Resources::FindObjectsOfTypeAll<Shader*>())
+                    if (shader->get_name() == "Custom/Glowing") {
+                        found = shader;
+                        break;
+                    }
+            return found ? found.ptr() : nullptr;
+        }
+
+        // The controllers the menu pointer uses (left, right), kept while both last, for the same reason.
+        std::array<GlobalNamespace::VRController*, 2> Controllers() {
+            static SafePtrUnity<GlobalNamespace::VRController> found[2];
+            if (!found[0] || !found[1]) {
+                for (auto& hand : found) hand.clear();
+                for (auto pointer : Object::FindObjectsOfType<VRUIControls::VRPointer*>()) {
+                    if (!pointer->get_isActiveAndEnabled()) continue;
+                    found[0] = pointer->_leftVRController.ptr();
+                    found[1] = pointer->_rightVRController.ptr();
+                    if (found[0] || found[1]) break;
+                }
+                for (auto controller : Object::FindObjectsOfType<GlobalNamespace::VRController*>()) {
+                    if (controller->get_mouseMode()) continue;
+                    auto const node = controller->get_node();
+                    int const hand = node == XR::XRNode::LeftHand ? 0 : node == XR::XRNode::RightHand ? 1 : -1;
+                    if (hand >= 0 && !found[hand]) found[hand] = controller;
+                }
+            }
+            return {found[0] ? found[0].ptr() : nullptr, found[1] ? found[1].ptr() : nullptr};
         }
 
         // The frame whose trigger press already grabbed a handle: one press grabs one handle.
@@ -77,18 +106,9 @@ namespace BeatCam {
                 Quaternion(0, 0, 0, 1));
         SetPose(pose);
         // Use the same controller poses and trigger values as the menu pointer.
-        for (auto pointer : Object::FindObjectsOfType<VRUIControls::VRPointer*>()) {
-            if (!pointer->get_isActiveAndEnabled()) continue;
-            hands[0].controller = pointer->_leftVRController.ptr();
-            hands[1].controller = pointer->_rightVRController.ptr();
-            if (hands[0].controller || hands[1].controller) break;
-        }
-        for (auto controller : Object::FindObjectsOfType<GlobalNamespace::VRController*>()) {
-            if (controller->get_mouseMode()) continue;
-            auto const node = controller->get_node();
-            int const hand = node == XR::XRNode::LeftHand ? 0 : node == XR::XRNode::RightHand ? 1 : -1;
-            if (hand >= 0 && !hands[hand].controller) hands[hand].controller = controller;
-        }
+        auto const controllers = Controllers();
+        hands[0].controller = controllers[0];
+        hands[1].controller = controllers[1];
     }
 
     WorldCamGizmo::~WorldCamGizmo() {

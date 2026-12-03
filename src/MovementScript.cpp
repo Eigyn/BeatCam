@@ -40,9 +40,13 @@ namespace BeatCam {
             out[2] = Num(it->value, "z");
         }
 
+        // BeatCam's own key in Camera2's format: CameraPlus's ActiveInPauseMenu, kept when such a script is saved.
+        constexpr char const* kActiveInPause = "activeInPauseMenu";
+
         void ParseCamera2(Value const& doc, MovementScript& s) {
             s.syncToSong = Flag(doc, "syncToSong", false);
             s.loop = Flag(doc, "loop", true);
+            s.activeInPause = Flag(doc, kActiveInPause, false);
             auto frames = doc.FindMember("frames");
             if (frames == doc.MemberEnd() || !frames->value.IsArray()) return;
             for (auto& f : frames->value.GetArray()) {
@@ -152,6 +156,8 @@ namespace BeatCam {
         }
         JsonFile::Set(doc, "syncToSong", rapidjson::Value(s.syncToSong), a);
         JsonFile::Set(doc, "loop", rapidjson::Value(s.loop), a);
+        if (s.activeInPause) JsonFile::Set(doc, kActiveInPause, rapidjson::Value(true), a);
+        else doc.RemoveMember(kActiveInPause);
         JsonFile::Set(doc, "frames", std::move(frames), a);
         return JsonFile::Serialize(doc);
     }

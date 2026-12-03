@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "CameraStore.hpp"
 #include "Config.hpp"
@@ -270,6 +271,11 @@ namespace BeatCam::Settings {
         // drag sends an edit per step, and rebuilding the output for each would stutter.
         float outputSync = -1;
         bool refreshingDisplay = false;  // RefreshDisplay is setting the sliders
+        // A Display slider drag of the selected camera: its area moves on the monitor at once and is
+        // saved once the drag settles, so the file, textures and previews aren't redone at every step.
+        std::optional<CanvasLayout::Area> dragArea;
+        bool dragResized = false;
+        float dragSettle = 0;  // seconds left
         SafePtrUnity<BSML::ModalView> modal;
         CameraSetup setup;
         Config config;
@@ -355,7 +361,7 @@ namespace BeatCam::Settings {
         bool RefreshDisplay() {
             auto camera = CurrentCamera();
             if (!camera || !std::ranges::all_of(displayControls, [](auto const& c) { return bool(c); })) return false;
-            auto const a = CanvasLayout::Fit(camera->viewRect);
+            auto const a = CanvasLayout::Fit(dragArea.value_or(camera->viewRect));
             float const values[]{a.x, a.y, a.width, a.height};
             refreshingDisplay = true;  // moving a slider's end can report a value; it isn't an edit
             for (int i = 0; i < 2; ++i) {
@@ -389,7 +395,16 @@ namespace BeatCam::Settings {
             rebuild = true;
         }
 
+        // Saves a Display drag once it settles, and before anything else changes or reloads the camera.
+        void SaveDrag() {
+            if (!dragArea) return;
+            auto const area = *std::exchange(dragArea, std::nullopt);
+            ChangeCamera([area](CameraConfig& c) { c.viewRect = area; }, !std::exchange(dragResized, false));
+        }
+
+        // Ends hand placement of the selected camera before the selection or page changes.
         void StopMoving() {
+            SaveDrag();
             if (!moving) return;
             moving = false;
             SetMenuCameraGizmo({});
@@ -431,7 +446,8 @@ namespace BeatCam::Settings {
             bool const saved = resized && ManualRecordingActive();
             if (saved) StopManualRecording();
             config = edited;
-            Recording::SetVolumes(config.gameVolume / 100.0f, config.microphoneVolume / 100.0f);  // a running recording follows
+            // A running recording follows, also a source turned on or off.
+            Recording::SetVolumes(config.audio ? config.gameVolume / 100.0f : 0, config.microphone ? config.microphoneVolume / 100.0f : 0);
             if (sync) SyncMenuOutput(config, setup);
             Report(saved ? "Recording stopped, as the video size or frame rate changed; it is being saved." : "");
             rebuild = refresh || saved;
@@ -820,13 +836,16 @@ namespace BeatCam::Settings {
                         // Steps land on hundredths: 0 to 1 for the size (Resize keeps the minimum), and
                         // RefreshDisplay sets where X and Y end.
                         auto setting = BSML::Lite::CreateSliderSetting(rows, controls[i].label, .01f, 0, 0, 1, .5f, true, {0, 0}, [this, i](float v) {
-                            if (refreshingDisplay) return;
-                            bool const size = i >= 2;
-                            ChangeCamera([i, v, size](CameraConfig& c) {
-                                auto const a = CanvasLayout::Fit(c.viewRect);
-                                c.viewRect = size ? CanvasLayout::Resize(a, i == 2 ? v : a.width, i == 3 ? v : a.height)
-                                                  : CanvasLayout::Move(a, i == 0 ? v : a.x, i == 1 ? v : a.y);
-                            }, !size);
+                            auto camera = CurrentCamera();
+                            if (refreshingDisplay || !camera) return;
+                            auto const a = CanvasLayout::Fit(dragArea.value_or(camera->viewRect));
+                            dragArea = i >= 2 ? CanvasLayout::Resize(a, i == 2 ? v : a.width, i == 3 ? v : a.height)
+                                              : CanvasLayout::Move(a, i == 0 ? v : a.x, i == 1 ? v : a.y);
+                            dragResized |= i >= 2;
+                            dragSettle = .25f;
+                            auto shown = *camera;
+                            shown.viewRect = *dragArea;
+                            PreviewCameraArea(Monitored(shown));
                             RefreshDisplay();  // a value past an edge snaps back
                         });
                         Hint(setting, controls[i].hint);
@@ -1150,6 +1169,7 @@ namespace BeatCam {
     void SettingsView::LateUpdate() {
         if (!menu || !menu->active) return;
         try {
+            if (menu->dragArea && (menu->dragSettle -= Time::get_unscaledDeltaTime()) < 0) menu->SaveDrag();
             if (menu->outputSync >= 0 && (menu->outputSync -= Time::get_unscaledDeltaTime()) < 0) menu->SyncOutputNow();
             // The preview first: it resets the move handle that the center's button shows.
             bool const rebuilt = menu->rebuildPreview || menu->rebuildList || menu->rebuild;
@@ -1191,6 +1211,7 @@ namespace BeatCam {
 
     void SettingsFlow::DidDeactivate(bool, bool) {
         if (view && view->menu) {
+            view->menu->SaveDrag();
             if (view->menu->outputSync >= 0) view->menu->SyncOutputNow();  // an edit right before leaving
             view->menu->active = false;
         }

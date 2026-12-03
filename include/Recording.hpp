@@ -5,6 +5,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <media/NdkMediaCodec.h>
@@ -55,8 +56,9 @@ namespace BeatCam {
         // Audio thread. Interleaved floats; kept as 16-bit stereo. Each call also mixes in the
         // microphone samples that arrived since, so the voice follows the game audio's clock.
         void PushAudio(float const* samples, int frames, int channels);
-        // Any thread: gains for game audio and the microphone (1 = as captured), applied from the
-        // next samples on in every recording, so a running one follows the settings.
+        // Any thread: gains for game audio and the microphone (1 = as captured, 0 for a source that
+        // is off), applied from the next samples on in every recording, so a running one follows the
+        // settings: a microphone turned off is cut at once, including the voice still waiting.
         static void SetVolumes(float game, float microphone);
         // Any thread: the game's audio latency (AudioTimeSyncController), which game audio is held
         // back by so it matches the picture. Kept for later recordings.
@@ -115,13 +117,21 @@ namespace BeatCam {
         std::atomic<int64_t> audioStartUs = 0;
         std::mutex audioMutex;
         std::vector<int16_t> audioQueue;  // guarded by audioMutex
-        int64_t audioFramesPushed = 0;    // guarded by audioMutex; includes inserted silence
-        std::vector<float> gameDelayLine;  // guarded by audioMutex; stereo game audio waiting out the latency
+        // Silence for gaps in the audio, as (position in audioQueue, frames). The worker writes it,
+        // so the audio thread never fills seconds of it. Guarded by audioMutex.
+        std::vector<std::pair<size_t, int64_t>> silenceQueue;
+        int64_t audioFramesPushed = 0;    // guarded by audioMutex; includes silence
+        int64_t gapFloor = INT64_MAX, gapWindowUs = 0;  // guarded by audioMutex; see PushAudio
+        // Guarded by audioMutex: stereo game audio waiting out the latency, in a ring of frames made
+        // in Start. The next frame goes in at delayWrite; delayFrames is the wait in force.
+        std::vector<float> gameDelayLine;
+        size_t delayWrite = 0, delayFrames = 0;
         std::mutex microphoneMutex;
         std::vector<float> microphoneQueue;  // mono, guarded by microphoneMutex
         // Closed in Finish; declared after its queue, so it would close before the queue goes away anyway.
         std::unique_ptr<Microphone::Capture> microphone;
         std::vector<int16_t> audioLocal;  // worker only
+        std::vector<std::pair<size_t, int64_t>> silenceLocal;  // worker only
         int64_t audioFramesQueued = 0;
         bool audioInputEnded = false;
     };

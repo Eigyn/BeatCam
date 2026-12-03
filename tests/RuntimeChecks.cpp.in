@@ -33,14 +33,16 @@ namespace AudioChecks {
     constexpr int AMEDIA_OK = 0;
     using media_status_t = int;
     bool sawEnd = false;
-    size_t queuedSamples = 0;
+    size_t queuedSamples = 0, zeroSamples = 0;
     std::string muxed;
+    int16_t inputBuffer[4096];
     ssize_t AMediaCodec_dequeueInputBuffer(AMediaCodec*, int) { return 0; }
     uint8_t* AMediaCodec_getInputBuffer(AMediaCodec*, ssize_t, size_t* cap) {
-        static uint8_t buffer[8192]; *cap = sizeof buffer; return buffer;
+        *cap = sizeof inputBuffer; return reinterpret_cast<uint8_t*>(inputBuffer);
     }
     void AMediaCodec_queueInputBuffer(AMediaCodec*, ssize_t, int, size_t bytes, int64_t, unsigned flags) {
         queuedSamples += bytes / 2; sawEnd |= flags == AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM;
+        zeroSamples += size_t(std::count(inputBuffer, inputBuffer + bytes / 2, int16_t(0)));
     }
     int AMediaMuxer_writeSampleData(void*, ssize_t, uint8_t const* data, AMediaCodecBufferInfo const* info) {
         muxed.assign(reinterpret_cast<char const*>(data + info->offset), info->size); return AMEDIA_OK;
@@ -51,9 +53,11 @@ namespace AudioChecks {
         BeatCam::MediaClock clock;
         std::atomic<bool> acceptAudio = true, paused = false, clockStarted = false, audioSeen = false;
         std::atomic<int64_t> audioStartUs = 0;
-        int64_t audioFramesPushed = 0, audioFramesQueued = 0;
+        int64_t audioFramesPushed = 0, audioFramesQueued = 0, gapFloor = INT64_MAX, gapWindowUs = 0, elapsedNs = 1000;
         std::vector<int16_t> audioQueue, audioLocal;
-        std::vector<float> microphoneQueue, gameDelayLine;
+        std::vector<std::pair<size_t, int64_t>> silenceQueue, silenceLocal;
+        std::vector<float> microphoneQueue, gameDelayLine = std::vector<float>(24001 * 2);  // as Start makes it at 48 kHz
+        size_t delayWrite = 0, delayFrames = 0;
         AMediaCodec* audio = nullptr;
         bool audioInputEnded = false;
         struct Track { ssize_t index = 0; } videoTrack, audioTrack;
@@ -62,7 +66,7 @@ namespace AudioChecks {
         void* muxer = nullptr;
         bool muxerStarted = false, writeFailed = false;
         int64_t videoFrames = 0;
-        int64_t ElapsedNs() { return 1000; }
+        int64_t ElapsedNs() { return elapsedNs; }
         void Stop(bool) {}
         void SetPaused(bool);
         void PushAudio(float const*, int, int);
@@ -104,7 +108,54 @@ namespace AudioChecks {
         payload.muxerStarted = true;
         payload.Write(payload.videoTrack, storage + 4, {4, 4, 0, 0});
         assert(muxed == "ABCD");
-        puts("PASS: microphone pause/start boundaries, shutdown audio tail, NDK payload offsets");
+
+        // The microphone turned off mid-recording: the voice still waiting goes, and none is mixed in.
+        Recording off;
+        off.clockStarted = true;
+        off.PushMicrophone(&voice, 1);
+        microphoneVolume = 0;
+        off.PushMicrophone(&voice, 1);
+        assert(off.microphoneQueue.empty());
+        off.PushAudio(silence, 1, 2);
+        assert(off.audioQueue == std::vector<int16_t>({0, 0}));
+        microphoneVolume = 1;
+
+        // 100 ms of missing callbacks come back as silence a quarter second later, written by the
+        // worker, so the audio stays on the video's clock, and the voice heard meanwhile is dropped
+        // with it, so the voice does too.
+        Recording gaps;
+        gaps.clockStarted = true;
+        std::vector<float> tone(480 * 2, .5f), speech(480, .25f);
+        for (int k = 0; k < 210; ++k) {
+            gaps.PushMicrophone(speech.data(), 480);
+            if (k >= 100 && k < 110) continue;
+            gaps.elapsedNs = int64_t(k) * 10'000'000;
+            gaps.PushAudio(tone.data(), 480, 2);
+        }
+        assert(gaps.audioFramesPushed == 210 * 480 && gaps.microphoneQueue.empty());
+        assert(gaps.silenceQueue.size() == 1 && gaps.silenceQueue[0].second == 4800 && gaps.audioQueue.size() == 200 * 960);
+        queuedSamples = zeroSamples = 0;
+        gaps.FeedAudio(false);
+        assert(queuedSamples == 210 * 960 && zeroSamples == 9600 && gaps.audioFramesQueued == 210 * 480 && gaps.audioLocal.empty());
+
+        // The game audio waits out the latency: a longer wait starts with silence, a shorter one skips ahead.
+        Recording held;
+        held.clockStarted = true;
+        auto mix = [&](std::vector<float> in) {
+            held.audioQueue.clear();
+            held.PushAudio(in.data(), int(in.size()), 1);
+            std::vector<int16_t> left;
+            for (size_t i = 0; i < held.audioQueue.size(); i += 2) left.push_back(held.audioQueue[i]);
+            return left;
+        };
+        gameAudioDelay = 2 / 48000.0f;
+        assert(mix({.1f, .2f, .3f, .4f}) == std::vector<int16_t>({0, 0, 3276, 6553}));
+        gameAudioDelay = 4 / 48000.0f;
+        assert(mix({.5f, .6f, .7f, .8f}) == std::vector<int16_t>({0, 0, 9830, 13106}));
+        gameAudioDelay = 1 / 48000.0f;
+        assert(mix({.9f}) == std::vector<int16_t>({26213}));
+        gameAudioDelay = 0;
+        puts("PASS: microphone pause/start boundaries and cutoff, shutdown audio tail, NDK payload offsets, short audio gaps, latency ring");
     }
 }
 
@@ -113,7 +164,16 @@ namespace BeatCam { struct FrameLayer { uint32_t texture; int x, y, width, heigh
 @XR_TYPES@
 @XR_STATE@
         bool Prepare(XrSession, int, int) { return true; }
-        bool Draw(XrSwapchain, std::vector<uint32_t> const&, int, int, std::vector<FrameLayer> const&) { return true; }
+        Image drawn = Image::Drawn;
+        int draws = 0;
+        Image Draw(XrSwapchain, std::vector<uint32_t> const&, int, int, std::vector<FrameLayer> const&, std::optional<uint32_t>& acquired,
+                   int64_t timeout) {
+            assert(timeout <= 10'000'000);  // the game's frame never waits on capture for long
+            draws++;
+            if (drawn == Image::Waiting) acquired = 0;
+            else acquired.reset();
+            return drawn;
+        }
         void LogFirstFrame(XrFrameEndInfo const*) { out.logged = true; }
     }
     uint32_t seenCount = 0;
@@ -158,7 +218,27 @@ namespace BeatCam { struct FrameLayer { uint32_t texture; int x, y, width, heigh
         projection.type = kTypeLayerQuad;
         frame.layerCount = 1; frame.layers = single;
         assert(HookedEndFrame(out.session, &frame) == 0 && seenCount == 1);
-        puts("PASS: XR backing exclusion/coverage, repeated pointers, layer limits, loading-only frames");
+
+        // A capture image the runtime is slow to hand over doesn't hold up the game's frame: before the
+        // first finished image the game's own layers go out, after it the last finished one stays up,
+        // and the image is waited for again on the next frames, except while held.
+        reset();
+        out.hasImage = false;
+        projection.type = kTypeLayerProjection;
+        pending.fresh = true;
+        drawn = Image::Waiting;
+        assert(HookedEndFrame(out.session, &frame) == 0 && seenCount == 1 && out.acquired && !out.failed);
+        drawn = Image::Drawn;
+        assert(HookedEndFrame(out.session, &frame) == 0 && seenCount == 3 && backingSeen && !out.acquired && out.hasImage);
+        pending.fresh = true;
+        drawn = Image::Waiting;
+        assert(HookedEndFrame(out.session, &frame) == 0 && seenCount == 3 && out.acquired);
+        int const drawsBeforeHold = draws;
+        pending.held = true;
+        pending.heldSince = std::chrono::steady_clock::now();
+        assert(HookedEndFrame(out.session, &frame) == 0 && seenCount == 3 && draws == drawsBeforeHold);
+        drawn = Image::Drawn;
+        puts("PASS: XR backing exclusion/coverage, repeated pointers, layer limits, loading-only frames, bounded image waits");
     }
 }
 
@@ -220,6 +300,9 @@ namespace StudioChecks {
     void RefreshWorld() {}
     void BuildWorld() {}
     void UpdateLabels() {}
+    void AddMarker(size_t) {}
+    void RemoveMarker(size_t) {}
+    void SwapMarkers(size_t, size_t) {}
 @STUDIO_EDITS@
     void Finish(bool quit, bool restart) { assert(quit && !restart); metaValid = false; }
     bool Broadcast(int event) { assert(!metaValid && event == 17); hudValid = false; return true; }

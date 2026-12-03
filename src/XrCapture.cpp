@@ -13,6 +13,8 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <optional>
+#include <utility>
 
 #include "UnityEngine/SystemInfo.hpp"
 #include "beatsaber-hook/shared/utils/hooking.hpp"
@@ -41,6 +43,7 @@ namespace {
     constexpr XrFlags64 kSecureContentExclude = 0x1;
     constexpr int32_t kReferenceSpaceView = 1;
     constexpr int64_t kInfiniteDuration = 0x7fffffffffffffffLL;
+    constexpr XrResult kTimeoutExpired = 1;  // XR_TIMEOUT_EXPIRED, a success code
 
     struct XrBase {
         XrStructureType type;
@@ -171,6 +174,9 @@ namespace BeatCam::XrCapture {
 
         // Long enough for a menu-to-song or song-to-menu load.
         constexpr auto kHoldLimit = std::chrono::seconds(8);
+        // How long the game's frame waits for a capture image. One the runtime is slower to hand over
+        // is waited for again on later frames, while capture keeps the last finished image.
+        constexpr int64_t kCaptureWaitNs = 1'000'000;
 
         std::mutex mutex;
         struct {
@@ -188,6 +194,7 @@ namespace BeatCam::XrCapture {
             XrSpace view = nullptr;
             XrSwapchain swapchain = nullptr;
             std::vector<uint32_t> images;
+            std::optional<uint32_t> acquired;  // a capture image acquired that the runtime hasn't made writable yet
             XrSwapchain blackSwapchain = nullptr;
             std::vector<uint32_t> blackImages;
             int width = 0, height = 0;
@@ -200,8 +207,9 @@ namespace BeatCam::XrCapture {
             std::vector<std::pair<void const*, XrFlags64>> saved;
         } out;
 
-        bool Draw(XrSwapchain swapchain, std::vector<uint32_t> const& images, int width, int height,
-                  std::vector<FrameLayer> const& layers);
+        enum class Image { Drawn, Waiting, Failed };
+        Image Draw(XrSwapchain swapchain, std::vector<uint32_t> const& images, int width, int height,
+                   std::vector<FrameLayer> const& layers, std::optional<uint32_t>& acquired, int64_t timeout);
 
         bool CreateSwapchain(XrSession session, int width, int height, XrSwapchain& swapchain, std::vector<uint32_t>& textures) {
             XrSwapchainCreateInfo info{kTypeSwapchainCreateInfo, nullptr, 0, kUsageColorAttachment | kUsageSampled,
@@ -233,6 +241,7 @@ namespace BeatCam::XrCapture {
                 out.session = session;
                 out.view = nullptr;
                 out.swapchain = nullptr;
+                out.acquired.reset();
                 out.blackSwapchain = nullptr;
                 out.hasImage = false;
             }
@@ -246,7 +255,9 @@ namespace BeatCam::XrCapture {
             }
             if (!out.blackSwapchain) {
                 if (!CreateSwapchain(session, 2, 2, out.blackSwapchain, out.blackImages)) return false;
-                if (!Draw(out.blackSwapchain, out.blackImages, 2, 2, {})) {
+                // Once per swapchain, whose first image the compositor has never had.
+                std::optional<uint32_t> acquired;
+                if (Draw(out.blackSwapchain, out.blackImages, 2, 2, {}, acquired, kInfiniteDuration) != Image::Drawn) {
                     xr.destroySwapchain(out.blackSwapchain);
                     out.blackSwapchain = nullptr;
                     return false;
@@ -256,6 +267,7 @@ namespace BeatCam::XrCapture {
             if (out.swapchain && (out.width != width || out.height != height)) {
                 xr.destroySwapchain(out.swapchain);
                 out.swapchain = nullptr;
+                out.acquired.reset();
                 out.hasImage = false;
             }
             if (!out.swapchain) {
@@ -266,21 +278,33 @@ namespace BeatCam::XrCapture {
             return true;
         }
 
-        bool Draw(XrSwapchain swapchain, std::vector<uint32_t> const& images, int width, int height,
-                  std::vector<FrameLayer> const& layers) {
-            uint32_t index = 0;
-            XrBase const acquire{kTypeImageAcquireInfo, nullptr};
-            if (auto r = xr.acquireImage(swapchain, &acquire, &index); r < 0) {
-                ERROR("Capture: could not acquire a swapchain image ({})", r);
-                return false;
+        // Draws the layers into the swapchain's next image and hands it to the compositor. Waiting: the
+        // runtime didn't make the image writable within timeout. It stays acquired in `acquired`, the
+        // next call waits for it again, and the compositor keeps the last image released.
+        Image Draw(XrSwapchain swapchain, std::vector<uint32_t> const& images, int width, int height,
+                   std::vector<FrameLayer> const& layers, std::optional<uint32_t>& acquired, int64_t timeout) {
+            if (!acquired) {
+                uint32_t index = 0;
+                XrBase const acquire{kTypeImageAcquireInfo, nullptr};
+                if (auto r = xr.acquireImage(swapchain, &acquire, &index); r < 0) {
+                    ERROR("Capture: could not acquire a swapchain image ({})", r);
+                    return Image::Failed;
+                }
+                acquired = index;
             }
-            XrImageWaitInfo const wait{kTypeImageWaitInfo, nullptr, kInfiniteDuration};
-            bool ok = xr.waitImage(swapchain, &wait) >= 0 && index < images.size() &&
-                      RenderBridge::DrawLayers(images[index], width, height, layers);
+            XrImageWaitInfo const wait{kTypeImageWaitInfo, nullptr, timeout};
+            if (auto r = xr.waitImage(swapchain, &wait); r == kTimeoutExpired) {
+                return Image::Waiting;
+            } else if (r < 0) {
+                ERROR("Capture: could not wait for a swapchain image ({})", r);
+                return Image::Failed;
+            }
+            uint32_t const index = *std::exchange(acquired, std::nullopt);
+            bool const ok = index < images.size() && RenderBridge::DrawLayers(images[index], width, height, layers);
             XrBase const release{kTypeImageReleaseInfo, nullptr};
             xr.releaseImage(swapchain, &release);
             if (!ok) ERROR("Capture: could not draw the frame into the swapchain");
-            return ok;
+            return ok ? Image::Drawn : Image::Failed;
         }
 
         void LogFirstFrame(XrFrameEndInfo const* info) {
@@ -301,7 +325,7 @@ namespace BeatCam::XrCapture {
         if (bottom->type != kTypeLayerProjection ||
             ((bottom->layerFlags & kBlendSourceAlpha) && (bottom->layerFlags & kUnpremultipliedAlpha)))
             return EndFrame(session, info);
-        bool active, fresh;
+        bool active, fresh, held;
         {
             std::lock_guard lock(mutex);
             if (pending.held && std::chrono::steady_clock::now() - pending.heldSince > kHoldLimit) {
@@ -310,6 +334,7 @@ namespace BeatCam::XrCapture {
             }
             active = pending.active && !out.failed;
             fresh = active && pending.fresh;
+            held = pending.held;
             if (fresh) {
                 out.layers = pending.layers;
                 pending.fresh = false;
@@ -317,19 +342,30 @@ namespace BeatCam::XrCapture {
         }
         if (!active) return EndFrame(session, info);
         if (!out.logged) LogFirstFrame(info);
-        if (fresh) {
-            int width, height;
-            {
-                std::lock_guard lock(mutex);
-                width = pending.width;
-                height = pending.height;
-                out.portrait = pending.portrait;
+        // A new frame, or the last one if its image wasn't ready then (not while held: its cameras'
+        // textures may be gone).
+        if (fresh || (out.acquired && !held && session == out.session)) {
+            if (fresh) {
+                int width, height;
+                {
+                    std::lock_guard lock(mutex);
+                    width = pending.width;
+                    height = pending.height;
+                    out.portrait = pending.portrait;
+                }
+                if (!Prepare(session, width, height)) {
+                    out.failed = true;
+                    return EndFrame(session, info);
+                }
             }
-            if (!Prepare(session, width, height) || !Draw(out.swapchain, out.images, out.width, out.height, out.layers)) {
+            // The game's frame never waits long for capture: meanwhile the quad shows the last finished
+            // image, or before there is one, the game's own layers go out.
+            auto const image = Draw(out.swapchain, out.images, out.width, out.height, out.layers, out.acquired, kCaptureWaitNs);
+            if (image == Image::Failed) {
                 out.failed = true;
                 return EndFrame(session, info);
             }
-            out.hasImage = true;
+            if (image == Image::Drawn) out.hasImage = true;
         }
         // Nothing to add: no image yet, a frame without game layers (BeatCam's would show in the
         // headset itself), or a held image from a session that has since ended.

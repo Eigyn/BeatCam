@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
+#include <tuple>
+#include <utility>
 
 #include "CullingMask.hpp"
 #include "TMPro/TextAlignmentOptions.hpp"
@@ -29,18 +32,36 @@ namespace BeatCam {
             return rect;
         }
 
-        void AddImage(Transform* parent, Texture* texture, Color color, Rect area, Rect uv) {
-            auto rect = NewRect("BeatCam Preview Image", parent);
+        // Fills area, as fractions of the parent.
+        void Anchor(RectTransform* rect, Rect area) {
             rect->set_anchorMin(Vector2(area.x, area.y));
             rect->set_anchorMax(Vector2(area.x + area.width, area.y + area.height));
             rect->set_offsetMin(Vector2(0, 0));
             rect->set_offsetMax(Vector2(0, 0));
+        }
+
+        // Where the part of a layer inside a width x height frame goes (as fractions of the frame), and
+        // which part of its texture that is. Nothing when none of it is inside.
+        std::optional<std::pair<Rect, Rect>> Placement(FrameLayer const& r, int width, int height) {
+            float const x0 = std::clamp(float(r.x), 0.0f, float(width));
+            float const y0 = std::clamp(float(r.y), 0.0f, float(height));
+            float const x1 = std::clamp(float(r.x) + r.width, 0.0f, float(width));
+            float const y1 = std::clamp(float(r.y) + r.height, 0.0f, float(height));
+            if (x1 <= x0 || y1 <= y0) return std::nullopt;
+            return std::pair{Rect(x0 / width, y0 / height, (x1 - x0) / width, (y1 - y0) / height),
+                             Rect((x0 - r.x) / r.width, (y0 - r.y) / r.height, (x1 - x0) / r.width, (y1 - y0) / r.height)};
+        }
+
+        RectTransform* AddImage(Transform* parent, Texture* texture, Color color, Rect area, Rect uv) {
+            auto rect = NewRect("BeatCam Preview Image", parent);
+            Anchor(rect, area);
             // The default RawImage material keeps the preview flat on the menu canvas.
             auto image = rect->get_gameObject()->AddComponent<UI::RawImage*>();
             image->set_texture(texture);
             image->set_color(color);
             image->set_uvRect(uv);
             image->set_raycastTarget(false);
+            return rect;
         }
 
         // A thin line along each edge of area: just outside it, or just inside (a camera's area
@@ -88,13 +109,10 @@ namespace BeatCam {
         }
 
         // A camera's outline and name over its part of the frame.
-        void AddCameraOutline(Transform* frame, Rect area, std::string const& name, bool highlight) {
+        RectTransform* AddCameraOutline(Transform* frame, Rect area, std::string const& name, bool highlight) {
             Color const color = highlight ? Color(0, .75f, 1, 1) : Color(1, 1, 1, .6f);
             auto rect = NewRect("BeatCam Preview Camera", frame);
-            rect->set_anchorMin(Vector2(area.x, area.y));
-            rect->set_anchorMax(Vector2(area.x + area.width, area.y + area.height));
-            rect->set_offsetMin(Vector2(0, 0));
-            rect->set_offsetMax(Vector2(0, 0));
+            Anchor(rect, area);
             AddFrame(rect, color, true);
             // Flat text: the menu's curved text bends onto the panel's surface, which drops the
             // preview's pull toward the viewer and leaves the label far from its outline.
@@ -111,6 +129,7 @@ namespace BeatCam {
             label->set_alignment(TMPro::TextAlignmentOptions::TopLeft);
             label->set_color(color);
             label->set_raycastTarget(false);
+            return rect;
         }
     }
 
@@ -172,6 +191,7 @@ namespace BeatCam {
     }
 
     void PreviewScreen::ClearImages() {
+        named.clear();
         auto parent = screen->get_transform();
         for (int i = parent->get_childCount() - 1; i >= 0; --i) {
             auto child = parent->GetChild(i)->get_gameObject();
@@ -182,6 +202,8 @@ namespace BeatCam {
 
     void PreviewScreen::SetLayers(std::span<PreviewLayer const> layers, int width, int height, std::span<float const> guides) {
         ClearImages();
+        frameWidth = width;
+        frameHeight = height;
         // The output's shape inside the screen, which on a menu panel has another shape.
         auto parent = NewRect("BeatCam Preview Frame", screen->get_transform());
         auto aspect = parent->get_gameObject()->AddComponent<UI::AspectRatioFitter*>();
@@ -190,21 +212,26 @@ namespace BeatCam {
         AddFrame(parent);
         Rect const whole(0, 0, 1, 1);
         AddImage(parent, nullptr, Color(0, 0, 0, 1), whole, whole);
-        std::vector<std::pair<Rect, PreviewLayer const*>> outlined;
+        std::vector<std::tuple<Rect, PreviewLayer const*, RectTransform*>> outlined;
         for (auto const& layer : layers) {
-            auto const& r = layer.rect;
-            float const x0 = std::clamp(float(r.x), 0.0f, float(width));
-            float const y0 = std::clamp(float(r.y), 0.0f, float(height));
-            float const x1 = std::clamp(float(r.x) + r.width, 0.0f, float(width));
-            float const y1 = std::clamp(float(r.y) + r.height, 0.0f, float(height));
-            if (x1 <= x0 || y1 <= y0 || !layer.texture) continue;
-            Rect const area(x0 / width, y0 / height, (x1 - x0) / width, (y1 - y0) / height);
-            Rect const uv((x0 - r.x) / r.width, (y0 - r.y) / r.height, (x1 - x0) / r.width, (y1 - y0) / r.height);
-            AddImage(parent, layer.texture, Color(1, 1, 1, 1), area, uv);
-            if (!layer.name.empty()) outlined.emplace_back(area, &layer);
+            auto const place = Placement(layer.rect, width, height);
+            if (!place || !layer.texture) continue;
+            auto picture = AddImage(parent, layer.texture, Color(1, 1, 1, 1), place->first, place->second);
+            if (!layer.name.empty()) outlined.emplace_back(place->first, &layer, picture);
         }
         // Over every picture, so a covered camera still shows where it sits.
-        for (auto const& [area, layer] : outlined) AddCameraOutline(parent, area, layer->name, layer->highlight);
+        for (auto const& [area, layer, picture] : outlined)
+            named.try_emplace(layer->name, Placed{picture, AddCameraOutline(parent, area, layer->name, layer->highlight)});
         AddGuides(parent, guides);
+    }
+
+    bool PreviewScreen::MoveLayer(std::string const& name, FrameLayer const& rect) {
+        auto const it = named.find(name);
+        auto const place = Placement(rect, frameWidth, frameHeight);
+        if (it == named.end() || !it->second.picture || !place) return false;
+        Anchor(it->second.picture.ptr(), place->first);
+        it->second.picture->GetComponent<UI::RawImage*>()->set_uvRect(place->second);
+        if (it->second.outline) Anchor(it->second.outline.ptr(), place->first);
+        return true;
     }
 }

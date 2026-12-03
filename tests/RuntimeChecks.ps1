@@ -21,7 +21,7 @@ $parts = @{
                     (Get-SourcePart $recording '    void Recording::FeedAudio' '    void Recording::DropAudio') +
                     (Get-SourcePart $recording '    void Recording::Write(' '    void Recording::Finish')
     XR_TYPES = Get-SourcePart $xr 'namespace {' 'namespace BeatCam::XrCapture'
-    XR_STATE = Get-SourcePart $xr 'namespace BeatCam::XrCapture' '        bool Draw('
+    XR_STATE = Get-SourcePart $xr 'namespace BeatCam::XrCapture' '        Image Draw('
     XR_HOOK = Get-SourcePart $xr '    MAKE_HOOK_NO_CATCH(EndFrame' '    namespace {'
     STORE = (Get-Content src/CameraStore.cpp -Raw).Replace('#include "logging.hpp"', '')
     JSON = (Get-Content src/JsonFile.cpp -Raw).Replace('#include "logging.hpp"', '')

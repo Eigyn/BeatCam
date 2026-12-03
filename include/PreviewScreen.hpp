@@ -1,11 +1,13 @@
 #pragma once
 
+#include <map>
 #include <span>
 #include <string>
 
 #include "RenderBridge.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Quaternion.hpp"
+#include "UnityEngine/RectTransform.hpp"
 #include "UnityEngine/Texture.hpp"
 #include "UnityEngine/Vector3.hpp"
 
@@ -35,9 +37,18 @@ namespace BeatCam {
         void MoveToward(UnityEngine::Vector3 target, float meters);
         // guides: x positions of vertical guide lines, as fractions of the frame's width.
         void SetLayers(std::span<PreviewLayer const> layers, int width, int height, std::span<float const> guides = {});
+        // Moves a named layer's picture and outline to rect, its texture stretched to fit, and rebuilds
+        // nothing. False if the screen shows no such layer.
+        bool MoveLayer(std::string const& name, FrameLayer const& rect);
 
        private:
         void ClearImages();
         SafePtrUnity<UnityEngine::GameObject> screen;
+        // From SetLayers, for MoveLayer: the frame's size and each named layer's picture and outline.
+        struct Placed {
+            SafePtrUnity<UnityEngine::RectTransform> picture, outline;
+        };
+        std::map<std::string, Placed> named;
+        int frameWidth = 1, frameHeight = 1;
     };
 }

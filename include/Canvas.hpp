@@ -1,7 +1,10 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <span>
+#include <vector>
 
 // The canvas: the 16:9 screen BeatCam's cameras are laid out on, like Camera2's monitor. The
 // settings controls, previews, recordings and the headset's capture all place cameras through
@@ -85,5 +88,28 @@ namespace BeatCam::CanvasLayout {
         auto round = [](float v, int lo, int hi) { int const r = int(std::lround(v)); return r < lo ? lo : r > hi ? hi : r; };
         int const w = round(a.width * width, 1, width), h = round(a.height * height, 1, height);
         return {round(a.x * width, 0, width - w), round(a.y * height, 0, height - h), w, h};
+    }
+
+    // Whether the pictures drawn over one hide all of it, together (camera pictures are opaque).
+    inline bool Covered(Pixels below, std::span<Pixels const> above) {
+        std::vector<Pixels> open{below};  // its parts that still show
+        for (auto const& a : above) {
+            std::vector<Pixels> rest;
+            for (auto const& b : open) {
+                int const ax = a.x + a.width, ay = a.y + a.height, bx = b.x + b.width, by = b.y + b.height;
+                if (a.x >= bx || ax <= b.x || a.y >= by || ay <= b.y) {
+                    rest.push_back(b);
+                    continue;
+                }
+                // What a leaves of b: the strips below and above it, then the ones beside it.
+                int const y0 = std::max(a.y, b.y), y1 = std::min(ay, by);
+                if (b.y < a.y) rest.push_back({b.x, b.y, b.width, a.y - b.y});
+                if (ay < by) rest.push_back({b.x, ay, b.width, by - ay});
+                if (b.x < a.x) rest.push_back({b.x, y0, a.x - b.x, y1 - y0});
+                if (ax < bx) rest.push_back({ax, y0, bx - ax, y1 - y0});
+            }
+            open = std::move(rest);
+        }
+        return open.empty();
     }
 }

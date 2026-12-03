@@ -167,6 +167,45 @@ static void MovementTests() {
     a = p.Update(1.0f, std::nullopt, onReached);  // t = 4.5 loops to 0.5
     Check(!a && reached == 0, "loops back to the start");
 
+    // Keyframes already reached aren't walked again every frame: not in a hold at the end, nor in a
+    // later pass of a song-synced loop.
+    int calls = 0;
+    auto counted = [&](int, bool) { calls++; };
+    MovementPlayer hold(&*s);
+    hold.Update(3.2f, std::nullopt, counted);  // holding the last frame
+    calls = 0;
+    hold.Update(.2f, std::nullopt, counted);
+    hold.Update(.2f, std::nullopt, counted);
+    Check(calls == 0, "a hold at the end reaches no keyframe again");
+    auto songLoop = *s;
+    songLoop.syncToSong = true;
+    MovementPlayer song(&songLoop);
+    song.Update(0, 4.5f, counted);  // 0.5 s into the second pass
+    calls = 0;
+    song.Update(0, 4.6f, counted);
+    song.Update(0, 4.7f, counted);
+    Check(calls == 0, "a song-synced loop keeps its place in later passes");
+
+    // A looping script's first transition comes from its last keyframe, as the studio previews it, and
+    // a pass that ends between two updates still reaches its last keyframe before the next begins.
+    auto pan = ParseMovementScript(R"({"loop": true, "frames": [
+        {"position": {"x": 0}, "duration": 1}, {"position": {"x": 10}, "duration": 1}]})");
+    if (pan) {
+        float fromX = -1;  // the transition's start pose, as SpectatorCamera caches it
+        auto from = [&](int i, bool) { fromX = pan->frames[i].position[0]; };
+        MovementPlayer play(&*pan);
+        auto start = play.Update(.5f, std::nullopt, from);
+        auto const studio = ScriptPointAt(*pan, .5f);
+        Check(start && start->first == 0 && Near(start->second, .5f) && Near(fromX, 10) && studio.from == 1 && studio.to == 0,
+              "a looping script starts from its last keyframe, as the studio shows it");
+        play.Update(1.4f, std::nullopt, from);  // t = 1.9, near the end of the transition to x = 10
+        auto next = play.Update(.2f, std::nullopt, from);  // t = 2.1: 0.1 s into the next pass
+        Check(next && next->first == 0 && Near(next->second, .1f) && Near(fromX, 10),
+              "a pass ending between updates reaches its last keyframe first");
+    } else {
+        Check(false, "looping pan parses");
+    }
+
     auto cp = ParseMovementScript(R"({"ActiveInPauseMenu": "true", "Movements": [
         {"StartPos": {"x": "0", "y": "1", "z": "0", "FOV": "70"}, "StartRot": {"x": 0, "y": 0, "z": 0},
          "EndPos": {"x": 1, "y": 1, "z": 0}, "EndRot": {"x": 0, "y": 45, "z": 0}, "Duration": 2, "Delay": 1, "EaseTransition": "true"}
@@ -242,6 +281,23 @@ static void MovementTests() {
               "backward seek restores base FOV when the starting keyframe leaves it unset");
     } else Check(false, "zoom script parses");
 
+    // The same zoom looping: every pass zooms from the camera's own FOV, as the studio previews it,
+    // from the start, after a seek back and in later passes.
+    auto zoomLoop = ParseMovementScript(R"({"syncToSong":true,"loop":true,"frames":[{}, {"FOV":60,"duration":4}]})");
+    if (zoomLoop) {
+        float fov = 90;
+        auto reachedFov = [&](int i, bool reset) {
+            if (reset) fov = 90;
+            if (zoomLoop->frames[i].fov > 0) fov = zoomLoop->frames[i].fov;
+        };
+        auto zoomed = [&](std::optional<std::pair<int, float>> active) { return active && Near(fov + (60 - fov) * active->second, 75); };
+        MovementPlayer fresh(&*zoomLoop);
+        Check(zoomed(fresh.Update(0, 2, reachedFov)), "a looping zoom starts from the camera's own FOV");
+        Check(zoomed(fresh.Update(0, 6, reachedFov)), "a looping zoom plays again in the next pass");
+        fresh.Update(0, 9, reachedFov);
+        Check(zoomed(fresh.Update(0, 2, reachedFov)), "a looping zoom plays again after a seek back");
+    } else Check(false, "looping zoom script parses");
+
     // The studio's scrubbing and saving.
     auto at = [&](float t) { return ScriptPointAt(*s, t); };
     Check(at(0.5f).from == 0 && at(0.5f).to == 0, "holding the first frame at a time");
@@ -264,6 +320,9 @@ static void MovementTests() {
     auto converted = cp ? MovementScriptJson(*cp, &cameraPlusFile) : std::nullopt;
     Check(converted && converted->find("Movements") == std::string::npos && ParseMovementScript(*converted).has_value(),
           "a CameraPlus script saves in Camera2's format");
+    auto reread = converted ? ParseMovementScript(*converted) : std::nullopt;
+    Check(reread && reread->activeInPause && !reread->syncToSong, "a saved CameraPlus script still moves in the pause menu");
+    Check(json && json->find("activeInPauseMenu") == std::string::npos, "a Camera2 script gets no pause-menu key");
     auto fresh = DefaultMovementScript();
     Check(fresh.frames.size() == 2 && Near(fresh.duration, 5), "a new script is a five-second move");
 }
@@ -317,6 +376,13 @@ static void CanvasTests() {
     Check(odd.x + odd.width <= 1280 && odd.width == 427, "rounding never spills past the edge");
     Check(PortraitWidth(1280, 720) == 400 && PortraitWidth(1920, 1080) == 608 && PortraitWidth(2560, 1440) == 816,
           "portrait videos are the middle 9:16 in encoder-friendly widths");
+
+    Pixels const screen{0, 0, 1280, 720};
+    Check(Covered(screen, std::vector<Pixels>{screen}) && Covered({100, 100, 200, 200}, std::vector<Pixels>{{0, 0, 640, 720}}),
+          "a camera under one that spans it is hidden");
+    Check(Covered(screen, std::vector<Pixels>{{0, 0, 640, 720}, {640, 0, 640, 720}}), "two halves together hide a full camera");
+    Check(!Covered(screen, std::vector<Pixels>{{0, 0, 640, 720}, {641, 0, 639, 720}}) && !Covered(screen, std::vector<Pixels>{}),
+          "a one-pixel gap, or nothing over it, leaves a camera showing");
 }
 
 // Which of `frames` headset frames draw, with each frame's time jittered by ±2%.

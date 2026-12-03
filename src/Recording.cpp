@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <thread>
@@ -23,6 +24,7 @@ namespace BeatCam {
         constexpr int64_t kAudioWaitNs = 3'000'000'000;   // give up on audio if no callback by then
         constexpr int64_t kStopTimeoutNs = 5'000'000'000;  // finish the file even if an encoder never ends
         constexpr uint64_t kMinFreeBytes = 500ull << 20;    // don't start a recording that would fill the storage
+        constexpr float kMaxGameAudioDelay = .5f;          // seconds; SpectatorCamera clamps the game's latency to it
 
         std::atomic<float> gameVolume = 1, microphoneVolume = 1;  // see Recording::SetVolumes
         std::atomic<float> gameAudioDelay = 0;                    // seconds, see Recording::SetGameAudioDelay
@@ -134,6 +136,14 @@ namespace BeatCam {
             if (!r->audio) WARNING("Recording without audio: no AAC encoder");
         }
         r->acceptAudio = r->audio != nullptr;
+        if (r->audio) {
+            // Made now, so the audio thread doesn't allocate: the longest wait for the game audio, and
+            // the queue's two seconds plus one callback's samples past them (see PushAudio).
+            r->gameDelayLine.assign((size_t(std::lround(kMaxGameAudioDelay * s.sampleRate)) + 1) * 2, 0.0f);
+            r->audioQueue.reserve(size_t(s.sampleRate) * 2 * 2 + 16384);
+            r->silenceQueue.reserve(16);
+            r->silenceLocal.reserve(16);
+        }
         if (r->audio && s.microphone) {
             // The stream closes in Finish, while the worker still holds the recording.
             Recording* raw = r.get();
@@ -205,43 +215,60 @@ namespace BeatCam {
         size_t const cap = size_t(settings.sampleRate) * 2 * 2;
         if (audioQueue.size() > cap) return;
         // Audio timestamps count samples, so a stretch without callbacks (a scene load with no active
-        // listener, or samples dropped above) would pull the rest of the sound early. Fill it with
-        // silence. Gaps under 0.2 s are callback jitter.
+        // listener, an audio dropout, or samples dropped above) would pull the rest of the sound
+        // early. It becomes silence: over 0.2 s at once, and a shorter one once every gap in a
+        // quarter second still exceeds 20 ms. Callback jitter closes again within that.
         int64_t const rate = settings.sampleRate;
         int64_t const gap = (nowUs - audioStartUs) * rate / 1'000'000 - audioFramesPushed;
-        int64_t const silence = gap > rate / 5 ? std::min(gap, rate * 10) : 0;
-        audioQueue.resize(audioQueue.size() + size_t(silence) * 2, 0);
+        gapFloor = std::min(gapFloor, gap);
+        bool const settled = nowUs - gapWindowUs >= 250'000;
+        int64_t silence = 0;
+        if (gap > rate / 5) silence = std::min(gap, rate * 10);
+        else if (settled && gapFloor > rate / 50) silence = gapFloor;
+        if (silence > 0 || settled) {
+            gapFloor = INT64_MAX;
+            gapWindowUs = nowUs;
+        }
+        if (silence > 0) silenceQueue.emplace_back(audioQueue.size(), silence);  // written by the worker
         audioFramesPushed += silence + frames;
         thread_local std::vector<float> voice;
         {
             std::lock_guard micLock(microphoneMutex);
+            // The voice heard during a gap that just became silence still waits at the front; it goes,
+            // all but one callback's worth, so the voice stays with the picture like the game audio.
+            if (silence > 0 && microphoneQueue.size() > size_t(frames))
+                microphoneQueue.erase(microphoneQueue.begin(),
+                                      microphoneQueue.begin() + std::min(microphoneQueue.size() - size_t(frames), size_t(silence)));
             auto const take = std::min(microphoneQueue.size(), size_t(frames));
             voice.assign(microphoneQueue.begin(), microphoneQueue.begin() + take);
             microphoneQueue.erase(microphoneQueue.begin(), microphoneQueue.begin() + take);
         }
         // The game draws everything late by its audio latency, so notes land when they're heard;
         // its sound is mixed before that, so it waits here as long to match the picture. The
-        // microphone is live, like the picture. A changed latency resizes the wait at once.
-        size_t const delay = size_t(std::lround(std::max(0.0f, gameAudioDelay.load()) * rate)) * 2;
-        if (gameDelayLine.size() < delay) gameDelayLine.insert(gameDelayLine.begin(), delay - gameDelayLine.size(), 0.0f);
-        else if (gameDelayLine.size() > delay) gameDelayLine.erase(gameDelayLine.begin(), gameDelayLine.end() - delay);
-        for (int i = 0; i < frames; i++) {
-            gameDelayLine.push_back(samples[i * channels]);
-            gameDelayLine.push_back(channels > 1 ? samples[i * channels + 1] : samples[i * channels]);
+        // microphone is live, like the picture. A changed latency applies at once: a longer one
+        // starts with silence (the older frames it reaches back to were played), a shorter one skips ahead.
+        size_t const ring = gameDelayLine.size() / 2;
+        size_t const delay = std::min(size_t(std::lround(std::max(0.0f, gameAudioDelay.load()) * rate)), ring - 1);
+        for (; delayFrames < delay; ++delayFrames) {
+            size_t const played = (delayWrite + ring - delayFrames - 1) % ring;
+            gameDelayLine[played * 2] = gameDelayLine[played * 2 + 1] = 0;
         }
-        float const game = settings.gameAudio ? gameVolume.load() : 0.0f;
-        float const mic = microphoneVolume.load();
+        delayFrames = delay;
+        // A source that is off has a gain of 0 (see SetVolumes).
+        float const game = gameVolume.load(), mic = microphoneVolume.load();
         size_t const base = audioQueue.size();
         audioQueue.resize(base + size_t(frames) * 2);
         int16_t* out = audioQueue.data() + base;
         for (int i = 0; i < frames; i++) {
+            float* in = &gameDelayLine[delayWrite * 2];
+            in[0] = samples[i * channels];
+            in[1] = channels > 1 ? samples[i * channels + 1] : samples[i * channels];
+            float const* held = &gameDelayLine[((delayWrite + ring - delay) % ring) * 2];
+            delayWrite = (delayWrite + 1) % ring;
             float const v = size_t(i) < voice.size() ? voice[i] * mic : 0.0f;
-            float const l = gameDelayLine[i * 2] * game + v;
-            float const r = gameDelayLine[i * 2 + 1] * game + v;
-            out[i * 2] = int16_t(std::clamp(l, -1.0f, 1.0f) * 32767.0f);
-            out[i * 2 + 1] = int16_t(std::clamp(r, -1.0f, 1.0f) * 32767.0f);
+            out[i * 2] = int16_t(std::clamp(held[0] * game + v, -1.0f, 1.0f) * 32767.0f);
+            out[i * 2 + 1] = int16_t(std::clamp(held[1] * game + v, -1.0f, 1.0f) * 32767.0f);
         }
-        gameDelayLine.erase(gameDelayLine.begin(), gameDelayLine.begin() + size_t(frames) * 2);
     }
 
     void Recording::SetGameAudioDelay(float seconds) { gameAudioDelay = seconds; }
@@ -253,6 +280,12 @@ namespace BeatCam {
 
     void Recording::PushMicrophone(float const* samples, int frames) {
         std::lock_guard lock(microphoneMutex);
+        // Off (or at 0%): nothing it hears is kept, nor what still waits, so a running recording stops
+        // taking the voice the moment the setting changes.
+        if (microphoneVolume.load() <= 0) {
+            microphoneQueue.clear();
+            return;
+        }
         if (!acceptAudio || paused || !clockStarted) return;
         microphoneQueue.insert(microphoneQueue.end(), samples, samples + frames);
         // Keep the voice close to the game audio: past 0.2 s waiting (the game audio paused or
@@ -277,7 +310,8 @@ namespace BeatCam {
         while (!(videoTrack.done && (!audio || audioTrack.done))) {
             if (audio && !audioInputEnded) FeedAudio(stopRequested && videoTrack.done);
             Drain(video, videoTrack, 10'000);
-            if (audio) Drain(audio, audioTrack, 0);
+            // Once the video has ended the wait moves to the audio, so its last frames don't spin the loop.
+            if (audio) Drain(audio, audioTrack, videoTrack.done ? 10'000 : 0);
 
             // Also when the video ends first: the muxer waits for audio, so a short recording that
             // never got any would otherwise lose its video too, and video would pile up in memory.
@@ -301,29 +335,41 @@ namespace BeatCam {
     void Recording::FeedAudio(bool endInput) {
         // While the encoder takes no input, samples wait in the capped queue instead of growing here.
         if (endInput || audioLocal.size() < size_t(settings.sampleRate) * 2 * 2) {
-            std::lock_guard lock(audioMutex);
-            if (endInput) acceptAudio = false;
-            audioLocal.insert(audioLocal.end(), audioQueue.begin(), audioQueue.end());
-            audioQueue.clear();
+            size_t const base = audioLocal.size();
+            {
+                std::lock_guard lock(audioMutex);
+                if (endInput) acceptAudio = false;
+                audioLocal.insert(audioLocal.end(), audioQueue.begin(), audioQueue.end());
+                audioQueue.clear();
+                silenceLocal.swap(silenceQueue);
+            }
+            // The audio thread's gaps as silence, the last first so the earlier positions still hold.
+            for (auto it = silenceLocal.rbegin(); it != silenceLocal.rend(); ++it)
+                audioLocal.insert(audioLocal.begin() + base + it->first, size_t(it->second) * 2, int16_t(0));
+            silenceLocal.clear();
         }
-        while (!audioLocal.empty() || endInput) {
+        // Read from the front by a cursor; what went to the encoder is dropped once at the end.
+        size_t used = 0;
+        while (used < audioLocal.size() || endInput) {
             ssize_t idx = AMediaCodec_dequeueInputBuffer(audio, 0);
-            if (idx < 0) return;
+            if (idx < 0) break;
             size_t cap = 0;
             uint8_t* buf = AMediaCodec_getInputBuffer(audio, idx, &cap);
-            size_t bytes = std::min(cap & ~size_t(3), audioLocal.size() * sizeof(int16_t));
-            memcpy(buf, audioLocal.data(), bytes);
+            size_t const left = (audioLocal.size() - used) * sizeof(int16_t);
+            size_t bytes = std::min(cap & ~size_t(3), left);
+            memcpy(buf, audioLocal.data() + used, bytes);
             int64_t ptsUs = audioStartUs + audioFramesQueued * 1'000'000 / settings.sampleRate;
-            bool last = endInput && bytes == audioLocal.size() * sizeof(int16_t);
+            bool last = endInput && bytes == left;
             AMediaCodec_queueInputBuffer(audio, idx, 0, bytes, ptsUs, last ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0);
             audioFramesQueued += bytes / 4;
-            audioLocal.erase(audioLocal.begin(), audioLocal.begin() + bytes / sizeof(int16_t));
+            used += bytes / sizeof(int16_t);
             if (last) {
                 audioInputEnded = true;
                 acceptAudio = false;
-                return;
+                break;
             }
         }
+        audioLocal.erase(audioLocal.begin(), audioLocal.begin() + used);
     }
 
     void Recording::DropAudio(char const* reason) {
