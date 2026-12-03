@@ -6,7 +6,7 @@
   "info": {
     "name": "BeatCam",
     "id": "beatcam",
-    "version": "0.9.15",
+    "version": "0.10.1",
     "url": "https://github.com/Eigyn/BeatCam",
     "additionalData": {
       "overrideSoName": "libbeatcam.so",
