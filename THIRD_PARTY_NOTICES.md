@@ -1,5 +1,7 @@
 # Third-party notices
 
+BeatCam's own code is covered by the [MIT license](LICENSE). The projects below retain their own licenses.
+
 ## Camera2
 
 BeatCam ports logic from [CS_BeatSaber_Camera2](https://github.com/kinsi55/CS_BeatSaber_Camera2) by Kinsi55 and contributors.
@@ -17,10 +19,73 @@ BeatCam ports logic from [CS_BeatSaber_Camera2](https://github.com/kinsi55/CS_Be
 | `Utils/GameScenes.cs` (`SongStarted`) | `src/SpectatorCamera.cpp` (`MovePlatformToItsLayer`) | Moving the platform outline to the floor layer |
 | `Utils/GameScenes.cs` (`OnActiveSceneChanged`), `Managers/ScenesManager.cs` (`menuSceneNames`) | `src/main.cpp` (`SceneManager_Internal_ActiveSceneChanged`) | Noticing the return to the menu from the active scene change, and the menu scene names |
 
+## Quest modding libraries
+
+The [QPM lockfile](qpm.shared.json) records the versions used to build BeatCam. The headset loads the following components separately from BeatCam's own library.
+
+| Project | Credit | What it does in BeatCam |
+|---|---|---|
+| [Scotland2](https://github.com/sc2ad/scotland2) | Sc2ad and contributors | Loads the mod and lets the studio find other loaded mods. |
+| [beatsaber-hook](https://github.com/QuestPackageManager/beatsaber-hook) | Sc2ad, zoller27osu, jakibaki, and contributors | Lets BeatCam respond to game events such as a song starting or the menu opening. |
+| [custom-types](https://github.com/QuestPackageManager/Il2CppQuestTypePatching) | Sc2ad and contributors | Registers BeatCam's custom Unity components, including the spectator camera and audio capture. |
+| [Quest-BSML](https://github.com/bsq-ports/Quest-BSML) | RedBrumbler and contributors | Provides controls for the settings menu and movement script studio. |
+| [paperlog](https://github.com/Fernthedev/paperlog) (`paper2_scotland2`) | Fernthedev and contributors | Records diagnostic messages through `include/logging.hpp`. |
+
+## Code and headers used in the build
+
+| Project | Use in BeatCam |
+|---|---|
+| [And64InlineHook](https://github.com/Rprop/And64InlineHook) by Rprop | `CMakeLists.txt` compiles the ARM64 implementation supplied with beatsaber-hook into `libbeatcam.so`. |
+| [RapidJSON](https://github.com/Tencent/rapidjson) by Tencent and Milo Yip | BeatCam uses the headers supplied with beatsaber-hook to read and write camera settings, scenes, and movement scripts. |
+| [{fmt}](https://github.com/fmtlib/fmt) by Victor Zverovich and contributors | Formats diagnostic messages for paperlog, including details about the OpenXR layers in `src/XrCapture.cpp`. |
+| [bs-cordl](https://github.com/QuestPackageManager/bs-cordl) and `libil2cpp` | The Beat Saber bindings generated with Fernthedev's [cordl](https://github.com/Fernthedev/cordl) and Unity's IL2CPP headers let C++ code use game and Unity classes. |
+| [TinyXML-2](https://github.com/leethomason/tinyxml2) by Lee Thomason | Quest-BSML includes the XML parser's header through MillzyDev's [NDK package](https://github.com/MillzyDev/NDK-tinyxml2). |
+
+## Design references and compatibility
+
+- Metalit's [Qounters++](https://github.com/Metalit/Qounters) inspired the way `src/Studio.cpp` opens a song environment behind the editor and returns to the menu. BeatCam implements the scene switch independently. The editor layout follows Eigyn's Camera2+ studio.
+- When [MetaCore](https://github.com/Metalit/MetaCore) by Metalit is present, the studio calls its cleanup and end-of-map functions on exit so other mods can reset. MetaCore is optional.
+- `src/XrCapture.cpp` uses the [Khronos OpenXR specification](https://registry.khronos.org/OpenXR/) for the types and values used to submit the spectator view.
+
+## Tools and documentation
+
+- The [Beat Saber Modding Group's Quest guide](https://bsmg.wiki/modding/quest/intro.html) credits Calum, Raine, Pangwen, Metalit, and Bloodcloak. It features the [Quest mod template](https://github.com/Lauriethefish/quest-mod-template) by Lauriethefish, danrouse, and Bobby Shmurner.
+- BeatCam's `mod.template.json` references the [QuestPatcher.QMod schema](https://github.com/Lauriethefish/QuestPatcher.QMod/blob/main/QuestPatcher.QMod/Resources/qmod.schema.json) from Lauriethefish's project.
+- The build scripts follow Eigyn's StandaloneStreamChat setup for Beat Saber 1.40.8. They use [QPM](https://github.com/QuestPackageManager/QPM.CLI) for dependencies and packaging, PowerShell, CMake, Ninja, and the Android NDK.
+
+## MIT license notices
+
+The following components share the MIT terms reproduced below. The question marks in the [beatsaber-hook](https://github.com/QuestPackageManager/beatsaber-hook/blob/v6.4.2/LICENSE), [custom-types](https://github.com/QuestPackageManager/Il2CppQuestTypePatching/blob/v0.18.3/LICENSE), and [Scotland2](https://github.com/sc2ad/scotland2/blob/v0.1.7/LICENSE) copyright lines appear in the original notices.
+
+```text
+Camera2
+Copyright (c) 2021 Kinsi
+
+And64InlineHook
+Copyright (c) 2018 Rprop (r_prop@outlook.com)
+
+RapidJSON
+Copyright (C) 2015 THL A29 Limited, a Tencent company, and Milo Yip.  All rights reserved.
+
+{fmt} 11.0.2
+Copyright (c) 2012 - present, Victor Zverovich
+Copyright (c) 2012 - 2016, Victor Zverovich
+Copyright (c) 2012 - present, Victor Zverovich and {fmt} contributors
+Copyright (c) 2018 - present, Victor Zverovich and fmt contributors
+Copyright Paul Dreik 2019
+
+beatsaber-hook 6.4.2
+Copyright (c) 2020 Adam ?
+
+custom-types 0.18.3
+Copyright (c) 2021 Adam ?
+
+Scotland2 0.1.7
+Copyright (c) 2022 Adam ?
+```
+
 ```
 MIT License
-
-Copyright (c) 2021 Kinsi
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -39,4 +104,15 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+### Additional exception for {fmt} only
+
+```text
+--- Optional exception to the license ---
+
+As an exception, if, as a result of your compiling your source code, portions
+of this Software are embedded into a machine-executable object form of such
+source code, you may redistribute such embedded portions in such object form
+without including the above copyright and permission notices.
 ```
