@@ -3,16 +3,22 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "HMUI/CurvedTextMeshPro.hpp"
+#include "HMUI/SegmentedControlCell.hpp"
 #include "HMUI/TableView.hpp"
+#include "HMUI/TextSegmentedControl.hpp"
+#include "HMUI/TextSegmentedControlCell.hpp"
 #include "TMPro/FontStyles.hpp"
 #include "TMPro/TextAlignmentOptions.hpp"
 #include "TMPro/TextOverflowModes.hpp"
 #include "UnityEngine/GameObject.hpp"
+#include "UnityEngine/RectOffset.hpp"
 #include "UnityEngine/RectTransform.hpp"
 #include "UnityEngine/TextAnchor.hpp"
 #include "UnityEngine/UI/Button.hpp"
@@ -21,6 +27,7 @@
 #include "UnityEngine/UI/LayoutElement.hpp"
 #include "UnityEngine/UI/VerticalLayoutGroup.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
+#include "bsml/shared/BSML/Components/Backgroundable.hpp"
 #include "bsml/shared/BSML/Components/CustomListTableData.hpp"
 #include "bsml/shared/BSML/Components/ExternalComponents.hpp"
 #include "bsml/shared/BSML/Components/ScrollView.hpp"
@@ -143,6 +150,57 @@ namespace BeatCam::Ui {
         return list;
     }
 
+    // byText: a cell's width follows its label's length, for labels too long for an equal share.
+    inline void FitCells(HMUI::TextSegmentedControl* control, UnityEngine::Vector2 size, float fontSize = 0, bool byText = false) {
+        auto rect = control->get_transform().cast<UnityEngine::RectTransform>();
+        if (auto fitter = rect->GetComponent<UnityEngine::UI::ContentSizeFitter*>()) fitter->set_enabled(false);
+        auto cells = ListW<UnityW<HMUI::SegmentedControlCell>>(control->_cells);
+        if (fontSize > 0)
+            for (auto cell : cells)
+                if (auto text = il2cpp_utils::try_cast<HMUI::TextSegmentedControlCell>(cell.ptr())) (*text)->set_fontSize(fontSize);
+        auto layout = rect->GetComponent<UnityEngine::UI::HorizontalLayoutGroup*>();
+        if (!layout || cells.empty()) return;
+        layout->set_childControlWidth(true);
+        layout->set_childForceExpandWidth(true);
+        layout->set_childControlHeight(true);
+        layout->set_childForceExpandHeight(true);
+        auto const pad = layout->get_padding();
+        float const available = size.x - pad->get_horizontal() - layout->get_spacing() * (cells.size() - 1);
+        auto share = [byText](HMUI::SegmentedControlCell* cell) {
+            auto const text = byText ? il2cpp_utils::try_cast<HMUI::TextSegmentedControlCell>(cell) : std::nullopt;
+            return text ? float(static_cast<std::string>((*text)->get_text()).size() + 6) : 1.0f;  // 6 for the space around it
+        };
+        float total = 0;
+        for (auto cell : cells) total += share(cell.ptr());
+        for (auto cell : cells) {
+            auto element = cell->GetComponent<UnityEngine::UI::LayoutElement*>();
+            if (!element) element = cell->get_gameObject()->AddComponent<UnityEngine::UI::LayoutElement*>();
+            element->set_minWidth(0);
+            element->set_preferredWidth(available * share(cell.ptr()) / total);
+            element->set_flexibleWidth(1);
+            element->set_minHeight(0);
+            element->set_preferredHeight(size.y - pad->get_vertical());
+        }
+    }
+
+    inline constexpr float kSubTabRaise = 2.5f;  // above the top of their page
+
+    inline void SubTabBar(UnityEngine::RectTransform* parent, std::vector<std::string_view> names, float height, int selected,
+                          std::function<void(int)> onSelect, bool byText = false) {
+        auto control = BSML::Lite::CreateTextSegmentedControl(parent, UnityEngine::Vector2(0, 0), UnityEngine::Vector2(0, height),
+                                                              std::span<std::string_view>(names), std::move(onSelect));
+        auto rect = control->get_transform().cast<UnityEngine::RectTransform>();
+        rect->set_anchorMin(UnityEngine::Vector2(.03f, 1));
+        rect->set_anchorMax(UnityEngine::Vector2(.97f, 1));
+        rect->set_pivot(UnityEngine::Vector2(.5f, 1));
+        rect->set_anchoredPosition(UnityEngine::Vector2(0, kSubTabRaise));
+        rect->set_sizeDelta(UnityEngine::Vector2(0, height));
+        FitCells(control, UnityEngine::Vector2(parent->get_rect().get_width() * .94f, height), 3.2f, byText);
+        control->SelectCellWithNumber(selected);
+        control->get_gameObject()->AddComponent<BSML::Backgroundable*>()->ApplyBackground("round-rect-panel");
+    }
+
+    // tests/RuntimeChecks.ps1 builds this file from here to its end.
     inline void Choice(UnityEngine::Transform* parent, StringW label, std::string const& hint, std::vector<std::string> options,
                        size_t current, std::function<void(size_t)> onPick) {
         if (options.empty()) return;

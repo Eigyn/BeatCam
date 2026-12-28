@@ -13,6 +13,7 @@
 #include <string_view>
 #include <utility>
 
+#include "AvatarMenu.hpp"
 #include "CameraStore.hpp"
 #include "Config.hpp"
 #include "CullingMask.hpp"
@@ -198,32 +199,6 @@ namespace BeatCam::Settings {
             return size.x > 0 ? size : Vector2(100, 8);
         }
 
-        void FitCells(HMUI::TextSegmentedControl* control, Vector2 size, float fontSize = 0) {
-            auto rect = control->get_transform().cast<RectTransform>();
-            if (auto fitter = rect->GetComponent<UI::ContentSizeFitter*>()) fitter->set_enabled(false);
-            auto cells = ListW<UnityW<HMUI::SegmentedControlCell>>(control->_cells);
-            if (fontSize > 0)
-                for (auto cell : cells)
-                    if (auto text = il2cpp_utils::try_cast<HMUI::TextSegmentedControlCell>(cell.ptr())) (*text)->set_fontSize(fontSize);
-            auto layout = rect->GetComponent<UI::HorizontalLayoutGroup*>();
-            if (!layout || cells.empty()) return;
-            layout->set_childControlWidth(true);
-            layout->set_childForceExpandWidth(true);
-            layout->set_childControlHeight(true);
-            layout->set_childForceExpandHeight(true);
-            auto const pad = layout->get_padding();
-            float const available = size.x - pad->get_horizontal() - layout->get_spacing() * (cells.size() - 1);
-            for (auto cell : cells) {
-                auto element = cell->GetComponent<UI::LayoutElement*>();
-                if (!element) element = cell->get_gameObject()->AddComponent<UI::LayoutElement*>();
-                element->set_minWidth(0);
-                element->set_preferredWidth(available / float(cells.size()));
-                element->set_flexibleWidth(1);
-                element->set_minHeight(0);
-                element->set_preferredHeight(size.y - pad->get_vertical());
-            }
-        }
-
         void SizeTopTabs(BSML::TabSelector* tabs, Vector2 size) {
             auto control = tabs->textSegmentedControl;
             auto rect = control->get_transform().cast<RectTransform>();
@@ -234,23 +209,6 @@ namespace BeatCam::Settings {
             rect->set_sizeDelta(size);
             FitCells(control, size);
             INFO("Settings tabs use a {:.1f} × {:.1f} rect", size.x, size.y);
-        }
-
-        constexpr float kSubTabRaise = 2.5f;  // above the top of their page
-
-        void SubTabBar(RectTransform* parent, std::vector<std::string_view> names, float height, int selected,
-                       std::function<void(int)> onSelect) {
-            auto control = BSML::Lite::CreateTextSegmentedControl(parent, Vector2(0, 0), Vector2(0, height),
-                                                                  std::span<std::string_view>(names), std::move(onSelect));
-            auto rect = control->get_transform().cast<RectTransform>();
-            rect->set_anchorMin(Vector2(.03f, 1));
-            rect->set_anchorMax(Vector2(.97f, 1));
-            rect->set_pivot(Vector2(.5f, 1));
-            rect->set_anchoredPosition(Vector2(0, kSubTabRaise));
-            rect->set_sizeDelta(Vector2(0, height));
-            FitCells(control, Vector2(parent->get_rect().get_width() * .94f, height), 3.2f);
-            control->SelectCellWithNumber(selected);
-            control->get_gameObject()->AddComponent<BSML::Backgroundable*>()->ApplyBackground("round-rect-panel");
         }
 
         void SavePose(CameraConfig& camera, Pose pose) {
@@ -294,6 +252,7 @@ namespace BeatCam::Settings {
         bool rebuild = true;  // the center page
         bool rebuildList = true;
         bool rebuildPreview = true;
+        bool previewOpen = false;
         bool moving = false;
         std::string status;
 
@@ -707,12 +666,34 @@ namespace BeatCam::Settings {
             moving = false;
             CloseCameraPreview();
             RemovePanel(previewPanel);
-            auto root = Panel(previewView->get_transform(), -.06f, .03f, 1.06f, .97f);
-            previewPanel = root->get_gameObject();
+            previewOpen = true;
+            previewPanel = OpenPreview(previewView->get_transform());
+            ShowTitle();
+        }
+
+        // On this menu's screen, or on the avatar menu's while that is open. Returns the panel it is in.
+        GameObject* OpenPreview(Transform* screen) {
+            auto root = Panel(screen, -.06f, .03f, 1.06f, .97f);
             if (auto camera = CurrentCamera(); camera && previewMode != PreviewMode::All)
                 OpenCameraPreview(root, config, {.cameras = {Monitored(*camera)}}, selected);
             else OpenCameraPreview(root, config, setup, selected);
-            ShowTitle();
+            return root->get_gameObject();
+        }
+
+        // There is only one preview, so a menu closes it only while it is its own.
+        void ClosePreview() {
+            if (std::exchange(previewOpen, false)) CloseCameraPreview();
+        }
+
+        void OpenAvatarSettings() {
+            if (flow->get_isInTransition() || flow->get_childFlowCoordinator()) return;  // pressed again while it opens
+            StopMoving();
+            ClosePreview();
+            if (AvatarMenu::Open(flow.ptr(), [this, owner = flow](Transform* screen) -> GameObject* {
+                    return owner ? OpenPreview(screen) : nullptr;
+                })) return;
+            Report("Avatar Settings could not open. See BeatCam.log.");
+            rebuildPreview = true;
         }
 
         void LimitRows(GameObject* rows, CameraConfig const& camera) {
@@ -752,6 +733,11 @@ namespace BeatCam::Settings {
         }
 
         void CameraPage(GameObject* rows) {
+            // It is for all cameras, so it is there without one too.
+            if (CameraTab(subTab[int(Page::Cameras)]) == CameraTab::Visibility)
+                RowButton(rows, "Avatar Settings",
+                          "Wear your Beat Saber avatar, and choose which parts of it the headset and the cameras show.",
+                          [this] { OpenAvatarSettings(); });
             auto const camera = CurrentCamera();
             if (!camera) {
                 RowText(rows, "Add a camera to start.");
@@ -874,9 +860,6 @@ namespace BeatCam::Settings {
                            size_t(camera->visible.walls), [](auto& c, size_t i) { c.visible.walls = WallVisibility(i); });
                     choose("Notes", "Custom notes currently looks the same as Visible.", {"Hidden", "Visible", "Custom notes"},
                            size_t(camera->visible.notes), [](auto& c, size_t i) { c.visible.notes = NoteVisibility(i); });
-                    choose("Avatar", "Your player model, if you use one. 'Visible in first person' also shows it on first person cameras.",
-                           {"Hidden", "Visible", "Visible in first person"}, size_t(camera->visible.avatar),
-                           [](auto& c, size_t i) { c.visible.avatar = AvatarVisibility(i); });
                     toggle("Sabers", "Show the sabers.", camera->visible.sabers, [](auto& c, auto v) { c.visible.sabers = v; });
                     toggle("Debris", "Show the halves of cut notes.", camera->visible.debris, [](auto& c, auto v) { c.visible.debris = v; });
                     toggle("Cut particles", "Show the sparks when a note is cut.", camera->visible.cutParticles,
@@ -1222,8 +1205,8 @@ namespace BeatCam {
             view->menu->SaveDrag();
             if (view->menu->outputSync >= 0) view->menu->SyncOutputNow();
             view->menu->active = false;
+            view->menu->ClosePreview();
         }
-        CloseCameraPreview();
     }
 
     void SettingsFlow::BackButtonWasPressed(HMUI::ViewController*) {

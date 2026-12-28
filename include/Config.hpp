@@ -4,6 +4,8 @@
 #include <optional>
 #include <string>
 
+#include "AvatarSettings.hpp"
+
 namespace BeatCam {
     enum class PreviewVisibility { Hidden, Menus, MenusAndSongs };
 
@@ -22,6 +24,7 @@ namespace BeatCam {
         int fps = 30;
         int bitrate = 8'000'000;
         std::string outputDir = "/sdcard/Oculus/VideoShots";
+        AvatarSettings avatar;
     };
 
     std::string const& DataDir();

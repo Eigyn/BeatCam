@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <string>
 
+#include "AvatarSettings.hpp"
 #include "CameraConfig.hpp"
 #include "CullingMask.hpp"
 #include "FramePacer.hpp"
@@ -430,6 +431,55 @@ static void FramePacerTests() {
     Check(stalled.Step(30, 1 / 90.0f, 90) < 0 && stalled.Step(30, 1 / 90.0f, 90) < 0, "then the usual pace, no burst");
 }
 
+static void AvatarSettingsTests() {
+    using enum AvatarPart;
+    auto read = [](char const* json) {
+        rapidjson::Document doc;
+        doc.Parse(json);
+        return ReadAvatar(doc);
+    };
+    AvatarSettings const fresh = read("{}");
+    Check(fresh == AvatarSettings{} && !fresh.enabled && fresh.scale == 1 && fresh.showIn == AvatarContext::MenusAndGameplay,
+          "a config from before the avatar has it off, at its normal size");
+    for (auto viewer : {AvatarViewer::Headset, AvatarViewer::FirstPerson})
+        Check(!fresh.Shows(viewer, Head) && !fresh.Shows(viewer, FacialHair) && fresh.Shows(viewer, Body) &&
+              fresh.Shows(viewer, LeftHand) && fresh.Shows(viewer, RightHand), "first person starts with only the body and hands");
+    Check(fresh.Shows(AvatarViewer::Positionable, Head) && fresh.Shows(AvatarViewer::Positionable, Mouth) &&
+          !fresh.Shows(AvatarViewer::Positionable, Glasses) && !fresh.Shows(AvatarViewer::Positionable, FacialHair),
+          "positionable starts with all but glasses and facial hair");
+
+    auto const odd = read(R"({"avatar": {"enabled": "yes", "showIn": 7, "scale": 99, "xr": [], "firstPerson": {"head": 1, "hair": true}}})");
+    Check(!odd.enabled && odd.showIn == AvatarContext::MenusAndGameplay && odd.scale == 3, "bad avatar values are ignored or clamped");
+    Check(odd.parts[0] == fresh.parts[0] && !odd.Shows(AvatarViewer::FirstPerson, Head) && odd.Shows(AvatarViewer::FirstPerson, Hair),
+          "a bad part keeps its default, the next one still loads");
+    Check(read(R"({"avatar": 5})") == fresh && read(R"({"avatar": {"scale": -1}})").scale == .5f, "a bad avatar object, a scale below the least");
+
+    // Every part of every viewer on its own: nothing else may change with it, also through the file.
+    for (int viewer = 0; viewer < 3; ++viewer) {
+        for (int part = 0; part < 9; ++part) {
+            AvatarSettings edited;
+            bool& shown = edited.Shows(AvatarViewer(viewer), AvatarPart(part));
+            shown = !shown;
+            rapidjson::Document doc;
+            doc.Parse(R"({"fps": 60, "avatar": {"later": 1, "xr": {"tail": true}}})");
+            WriteAvatar(doc, edited);
+            Check(ReadAvatar(doc) == edited, "one part saves and loads alone");
+            Check(doc["fps"].GetInt() == 60 && doc["avatar"]["later"].GetInt() == 1 && doc["avatar"]["xr"]["tail"].GetBool(),
+                  "saving the avatar keeps unknown keys");
+        }
+    }
+
+    for (int step = 0; step < kAvatarScaleSteps; ++step) {
+        AvatarSettings s;
+        // As the slider works its value out.
+        s.scale = SnapAvatarScale(kAvatarScaleMin + float(step) / (kAvatarScaleSteps - 1) * (kAvatarScaleMax - kAvatarScaleMin));
+        rapidjson::Document doc(rapidjson::kObjectType);
+        WriteAvatar(doc, s);
+        Check(Near(s.scale, .5f + step * .1f) && ReadAvatar(doc).scale == s.scale, "every scale step is a tenth and survives saving");
+        if (step == 6) Check(JsonFile::Serialize(doc)->find("\"scale\": 1.1,") != std::string::npos, "the file reads 1.1");
+    }
+}
+
 int main() {
     MediaClockTests();
     FramePacerTests();
@@ -440,6 +490,7 @@ int main() {
     SceneTests();
     MovementTests();
     CullingMaskTests();
+    AvatarSettingsTests();
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

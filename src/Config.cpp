@@ -35,6 +35,7 @@ namespace BeatCam {
             set("fps", c.fps);
             set("bitrate", c.bitrate);
             JsonFile::Set(doc, "outputDir", rapidjson::Value(c.outputDir.c_str(), a), a);
+            WriteAvatar(doc, c.avatar);
             return JsonFile::Write(ConfigPath(), doc);
         }
 
@@ -83,6 +84,7 @@ namespace BeatCam {
             ReadInt(doc, "fps", c.fps, 1, 60);  // YouTube and Twitch stop at 60
             ReadInt(doc, "bitrate", c.bitrate, 1'000'000, 40'000'000);
             if (auto dir = JsonFile::Member(doc, "outputDir"); dir && dir->IsString()) c.outputDir = dir->GetString();
+            c.avatar = ReadAvatar(doc);
 
             // The canvas is always one of the presets; an older size becomes the closest one.
             auto const& canvas = CanvasLayout::Nearest(c.height);
