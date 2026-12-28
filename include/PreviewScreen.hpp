@@ -15,8 +15,7 @@ namespace BeatCam {
     struct PreviewLayer {
         UnityEngine::Texture* texture;
         FrameLayer rect;
-        // Set: the camera's area gets an outline and this label, drawn over every layer, so a
-        // covered camera still shows where it sits. highlight: the selected camera's colour.
+        // Set: the camera's area gets an outline and this label, drawn over every layer.
         std::string name = {};
         bool highlight = false;
     };
@@ -37,14 +36,15 @@ namespace BeatCam {
         void MoveToward(UnityEngine::Vector3 target, float meters);
         // guides: x positions of vertical guide lines, as fractions of the frame's width.
         void SetLayers(std::span<PreviewLayer const> layers, int width, int height, std::span<float const> guides = {});
-        // Moves a named layer's picture and outline to rect, its texture stretched to fit, and rebuilds
-        // nothing. False if the screen shows no such layer.
-        bool MoveLayer(std::string const& name, FrameLayer const& rect);
+        // Moves a named layer's picture and outline, stretching the picture to fit, and shows texture in it
+        // if there is one. Rebuilds nothing. False if the screen shows no such layer.
+        bool MoveLayer(std::string const& name, FrameLayer const& rect, UnityEngine::Texture* texture = nullptr);
+        void Highlight(std::string const& name);
 
        private:
         void ClearImages();
         SafePtrUnity<UnityEngine::GameObject> screen;
-        // From SetLayers, for MoveLayer: the frame's size and each named layer's picture and outline.
+        // From SetLayers: the frame's size and each named layer's picture and outline.
         struct Placed {
             SafePtrUnity<UnityEngine::RectTransform> picture, outline;
         };

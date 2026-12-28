@@ -1,6 +1,6 @@
 #pragma once
 
-// Plain C++ (no il2cpp): compiled into the mod and into the on-device tests.
+// Plain C++ (no il2cpp), so the tests build it too.
 namespace BeatCam {
     // When the cameras draw. A draw counts half a headset frame early, so when the refresh rate is
     // a multiple of the frame rate every Nth headset frame draws, evenly (timing jitter can't make
@@ -8,8 +8,7 @@ namespace BeatCam {
     struct FramePacer {
         float accumulator = 0, sinceDraw = 0;
 
-        // hz: the headset's refresh rate, 0 if unknown. The time since the last draw when this
-        // frame draws, or a negative value.
+        // hz: 0 if unknown. Returns the time since the last draw, or a negative value to not draw now.
         float Step(int fps, float dt, float hz) {
             sinceDraw += dt;
             accumulator += dt;

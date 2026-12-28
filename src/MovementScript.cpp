@@ -12,6 +12,18 @@ namespace BeatCam {
     namespace {
         using Value = rapidjson::Value;
 
+        std::string Lower(std::string text) {
+            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+            return text;
+        }
+
+        // By its top-level "Movements" list. The word elsewhere, such as in a Camera2 script's note, doesn't count.
+        bool IsCameraPlus(Value const& doc) {
+            return std::any_of(doc.MemberBegin(), doc.MemberEnd(), [](auto const& member) {
+                return Lower(std::string(member.name.GetString(), member.name.GetStringLength())) == "movements";
+            });
+        }
+
         // NaN and infinity (strings like "NaN", or numbers too big for a float) read as missing,
         // so they never reach a camera's transform.
         float Num(Value const& obj, char const* key, float fallback = 0) {
@@ -90,20 +102,11 @@ namespace BeatCam {
 
     std::optional<MovementScript> ParseMovementScript(std::string const& json) {
         MovementScript s;
-        auto lower = [](std::string text) {
-            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
-            return text;
-        };
         rapidjson::Document doc;
         doc.Parse(json.c_str());
         if (doc.HasParseError() || !doc.IsObject()) return std::nullopt;
-        // A CameraPlus script has a top-level "Movements" list. The word elsewhere, such as in a
-        // Camera2 script's note, doesn't make it one.
-        bool const cameraPlus = std::any_of(doc.MemberBegin(), doc.MemberEnd(), [&](auto const& member) {
-            return lower(std::string(member.name.GetString(), member.name.GetStringLength())) == "movements";
-        });
-        if (cameraPlus) {
-            doc.Parse(lower(json).c_str());
+        if (IsCameraPlus(doc)) {
+            doc.Parse(Lower(json).c_str());
             if (doc.HasParseError() || !doc.IsObject()) return std::nullopt;
             ParseCameraPlus(doc, s);
         } else {
@@ -127,12 +130,7 @@ namespace BeatCam {
     std::optional<std::string> MovementScriptJson(MovementScript const& s, std::string const* original) {
         rapidjson::Document doc;
         if (original) doc.Parse(original->c_str());
-        bool const cameraPlus = !doc.HasParseError() && doc.IsObject() && std::any_of(doc.MemberBegin(), doc.MemberEnd(), [](auto const& m) {
-            std::string name(m.name.GetString(), m.name.GetStringLength());
-            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
-            return name == "movements";
-        });
-        if (!original || doc.HasParseError() || !doc.IsObject() || cameraPlus) doc.SetObject();
+        if (doc.HasParseError() || !doc.IsObject() || IsCameraPlus(doc)) doc.SetObject();
         auto& a = doc.GetAllocator();
         // Four decimals: floats written as doubles would otherwise carry their binary noise into the file.
         auto number = [](float v) { return rapidjson::Value(std::round(double(v) * 1e4) / 1e4); };

@@ -3,11 +3,9 @@
 #include "UnityEngine/Component.hpp"
 
 namespace BeatCam::Settings {
-    // Adds the BeatCam button to the main menu.
     void Register();
 
-    // BSML builds screens and dialogs (ours and other mods') on the default layer, and Unity shows
-    // or hides UI by its canvas's layer, so cameras with UI hidden still showed them. Moves every
-    // default-layer canvas under root to the game's UI layer; other layers are left alone.
+    // BSML builds canvases on the default layer, so cameras with UI hidden still showed them. main.cpp moves
+    // each screen's when it activates; what is built later needs this again.
     void MoveCanvasesToUI(UnityEngine::Component* root);
 }

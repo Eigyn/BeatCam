@@ -5,17 +5,19 @@
 #include <optional>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "CullingMask.hpp"
+#include "PoseMath.hpp"
 #include "TMPro/TextAlignmentOptions.hpp"
 #include "TMPro/TextMeshProUGUI.hpp"
 #include "bsml/shared/Helpers/getters.hpp"
 #include "UnityEngine/Canvas.hpp"
 #include "UnityEngine/Color.hpp"
 #include "UnityEngine/Rect.hpp"
-#include "UnityEngine/RectTransform.hpp"
 #include "UnityEngine/RenderMode.hpp"
 #include "UnityEngine/UI/AspectRatioFitter.hpp"
+#include "UnityEngine/UI/Graphic.hpp"
 #include "UnityEngine/UI/Image.hpp"
 #include "UnityEngine/UI/RawImage.hpp"
 #include "UnityEngine/Vector2.hpp"
@@ -32,10 +34,10 @@ namespace BeatCam {
             return rect;
         }
 
-        // Fills area, as fractions of the parent.
+        // area: as fractions of the parent.
         void Anchor(RectTransform* rect, Rect area) {
-            rect->set_anchorMin(Vector2(area.x, area.y));
-            rect->set_anchorMax(Vector2(area.x + area.width, area.y + area.height));
+            rect->set_anchorMin(Vector2(area.m_XMin, area.m_YMin));
+            rect->set_anchorMax(Vector2(area.m_XMin + area.m_Width, area.m_YMin + area.m_Height));
             rect->set_offsetMin(Vector2(0, 0));
             rect->set_offsetMax(Vector2(0, 0));
         }
@@ -64,8 +66,7 @@ namespace BeatCam {
             return rect;
         }
 
-        // A thin line along each edge of area: just outside it, or just inside (a camera's area
-        // within the frame, so neighbours and the frame don't cover it).
+        // A thin line along each edge of area, just outside or inside it.
         void AddFrame(Transform* area, Color color = Color(1, 1, 1, .5f), bool inside = false) {
             constexpr float t = .4f;  // canvas units
             struct Edge {
@@ -108,9 +109,10 @@ namespace BeatCam {
             }
         }
 
-        // A camera's outline and name over its part of the frame.
+        Color OutlineColor(bool highlight) { return highlight ? Color(0, .75f, 1, 1) : Color(1, 1, 1, .6f); }
+
         RectTransform* AddCameraOutline(Transform* frame, Rect area, std::string const& name, bool highlight) {
-            Color const color = highlight ? Color(0, .75f, 1, 1) : Color(1, 1, 1, .6f);
+            Color const color = OutlineColor(highlight);
             auto rect = NewRect("BeatCam Preview Camera", frame);
             Anchor(rect, area);
             AddFrame(rect, color, true);
@@ -137,10 +139,7 @@ namespace BeatCam {
         auto rect = NewRect("BeatCam Preview", parent);
         screen = rect->get_gameObject();
         if (parent) {
-            rect->set_anchorMin(Vector2(0, 0));
-            rect->set_anchorMax(Vector2(1, 1));
-            rect->set_offsetMin(Vector2(0, 0));
-            rect->set_offsetMax(Vector2(0, 0));
+            Anchor(rect, Rect(0, 0, 1, 1));
             // On a menu screen the screen's canvas layer decides who sees it (a nested canvas of its
             // own did not draw), so this preview shows in recordings whenever UI does.
         } else {
@@ -168,7 +167,7 @@ namespace BeatCam {
         // The front of a Unity canvas faces its local negative Z axis.
         Vector3 const away(position.x - viewer.x, 0, position.z - viewer.z);
         if (away.x * away.x + away.z * away.z > .01f)
-            transform->set_rotation(Quaternion::LookRotation(away));
+            transform->set_rotation(PoseMath::LookRotation<Quaternion>(away));
     }
 
     void PreviewScreen::PullForward(float meters) {
@@ -225,13 +224,21 @@ namespace BeatCam {
         AddGuides(parent, guides);
     }
 
-    bool PreviewScreen::MoveLayer(std::string const& name, FrameLayer const& rect) {
+    bool PreviewScreen::MoveLayer(std::string const& name, FrameLayer const& rect, Texture* texture) {
         auto const it = named.find(name);
         auto const place = Placement(rect, frameWidth, frameHeight);
         if (it == named.end() || !it->second.picture || !place) return false;
         Anchor(it->second.picture.ptr(), place->first);
-        it->second.picture->GetComponent<UI::RawImage*>()->set_uvRect(place->second);
+        auto image = it->second.picture->GetComponent<UI::RawImage*>();
+        image->set_uvRect(place->second);
+        if (texture) image->set_texture(texture);
         if (it->second.outline) Anchor(it->second.outline.ptr(), place->first);
         return true;
+    }
+
+    void PreviewScreen::Highlight(std::string const& name) {
+        for (auto const& [layer, placed] : named)
+            if (placed.outline)
+                for (auto part : placed.outline->GetComponentsInChildren<UI::Graphic*>()) part->set_color(OutlineColor(layer == name));
     }
 }

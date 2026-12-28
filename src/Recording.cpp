@@ -25,9 +25,10 @@ namespace BeatCam {
         constexpr int64_t kStopTimeoutNs = 5'000'000'000;  // finish the file even if an encoder never ends
         constexpr uint64_t kMinFreeBytes = 500ull << 20;    // don't start a recording that would fill the storage
         constexpr float kMaxGameAudioDelay = .5f;          // seconds; SpectatorCamera clamps the game's latency to it
+        constexpr int64_t kDrainWaitUs = 20'000;           // about a frame; encoded video ends the wait early
 
-        std::atomic<float> gameVolume = 1, microphoneVolume = 1;  // see Recording::SetVolumes
-        std::atomic<float> gameAudioDelay = 0;                    // seconds, see Recording::SetGameAudioDelay
+        std::atomic<float> gameVolume = 1, microphoneVolume = 1;
+        std::atomic<float> gameAudioDelay = 0;  // seconds
 
         int64_t MonotonicNs() {
             timespec ts;
@@ -150,7 +151,7 @@ namespace BeatCam {
             r->microphone = Microphone::Capture::Open(s.sampleRate, [raw](float const* samples, int frames) { raw->PushMicrophone(samples, frames); });
         }
 
-        // Logged first: the worker may clear audio or microphone as soon as it runs.
+        // Before the worker starts, which may clear audio or microphone at once.
         INFO("Recording {}x{}@{} {} kbps, game audio {}, microphone {}, to {}", s.width, s.height, s.fps, s.bitrate / 1000,
              r->audio && s.gameAudio ? "on" : "off", r->microphone ? "on" : "off", s.path);
         std::thread([r] { r->Run(); }).detach();
@@ -254,20 +255,21 @@ namespace BeatCam {
             gameDelayLine[played * 2] = gameDelayLine[played * 2 + 1] = 0;
         }
         delayFrames = delay;
-        // A source that is off has a gain of 0 (see SetVolumes).
         float const game = gameVolume.load(), mic = microphoneVolume.load();
         size_t const base = audioQueue.size();
         audioQueue.resize(base + size_t(frames) * 2);
         int16_t* out = audioQueue.data() + base;
+        size_t delayRead = (delayWrite + ring - delay) % ring;
         for (int i = 0; i < frames; i++) {
             float* in = &gameDelayLine[delayWrite * 2];
             in[0] = samples[i * channels];
             in[1] = channels > 1 ? samples[i * channels + 1] : samples[i * channels];
-            float const* held = &gameDelayLine[((delayWrite + ring - delay) % ring) * 2];
-            delayWrite = (delayWrite + 1) % ring;
+            float const* held = &gameDelayLine[delayRead * 2];
             float const v = size_t(i) < voice.size() ? voice[i] * mic : 0.0f;
             out[i * 2] = int16_t(std::clamp(held[0] * game + v, -1.0f, 1.0f) * 32767.0f);
             out[i * 2 + 1] = int16_t(std::clamp(held[1] * game + v, -1.0f, 1.0f) * 32767.0f);
+            if (++delayWrite == ring) delayWrite = 0;
+            if (++delayRead == ring) delayRead = 0;
         }
     }
 
@@ -280,16 +282,14 @@ namespace BeatCam {
 
     void Recording::PushMicrophone(float const* samples, int frames) {
         std::lock_guard lock(microphoneMutex);
-        // Off (or at 0%): nothing it hears is kept, nor what still waits, so a running recording stops
-        // taking the voice the moment the setting changes.
+        // Off: what still waits goes too, so a running recording stops taking the voice at once.
         if (microphoneVolume.load() <= 0) {
             microphoneQueue.clear();
             return;
         }
         if (!acceptAudio || paused || !clockStarted) return;
         microphoneQueue.insert(microphoneQueue.end(), samples, samples + frames);
-        // Keep the voice close to the game audio: past 0.2 s waiting (the game audio paused or
-        // stalled), keep only the newest 50 ms.
+        // Past 0.2 s waiting (the game audio stalled), only the newest 50 ms stay.
         size_t const rate = size_t(settings.sampleRate);
         if (microphoneQueue.size() > rate / 5) microphoneQueue.erase(microphoneQueue.begin(), microphoneQueue.end() - rate / 20);
     }
@@ -309,9 +309,9 @@ namespace BeatCam {
         int64_t stopSeenNs = 0;
         while (!(videoTrack.done && (!audio || audioTrack.done))) {
             if (audio && !audioInputEnded) FeedAudio(stopRequested && videoTrack.done);
-            Drain(video, videoTrack, 10'000);
+            Drain(video, videoTrack, kDrainWaitUs);
             // Once the video has ended the wait moves to the audio, so its last frames don't spin the loop.
-            if (audio) Drain(audio, audioTrack, videoTrack.done ? 10'000 : 0);
+            if (audio) Drain(audio, audioTrack, videoTrack.done ? kDrainWaitUs : 0);
 
             // Also when the video ends first: the muxer waits for audio, so a short recording that
             // never got any would otherwise lose its video too, and video would pile up in memory.
@@ -436,14 +436,8 @@ namespace BeatCam {
         // NDK output pointers already include the offset, even when older Android reports it again.
         info.offset = 0;
         if (&track == &videoTrack) videoFrames++;
-        if (muxerStarted) {
-            WriteToMuxer(track, data, info);
-            return;
-        }
-        // Samples that arrive before both track formats are known.
-        PendingSample p{&track, std::vector<uint8_t>(data + info.offset, data + info.offset + info.size), info};
-        p.info.offset = 0;
-        pending.push_back(std::move(p));
+        if (muxerStarted) WriteToMuxer(track, data, info);
+        else pending.push_back({&track, std::vector<uint8_t>(data, data + info.size), info});  // until both track formats are known
     }
 
     void Recording::WriteToMuxer(Track& track, uint8_t const* data, AMediaCodecBufferInfo const& info) {

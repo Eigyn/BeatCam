@@ -1,7 +1,6 @@
 #include "JsonFile.hpp"
 
 #include <fstream>
-#include <sstream>
 
 #include "logging.hpp"
 
@@ -11,10 +10,11 @@ namespace BeatCam::JsonFile {
     std::optional<std::string> Read(fs::path const& path) {
         std::ifstream in(path, std::ios::binary);
         if (!in) return std::nullopt;
-        std::ostringstream text;
-        text << in.rdbuf();
+        std::string text;
+        char chunk[4096];
+        while (in.read(chunk, sizeof chunk) || in.gcount()) text.append(chunk, size_t(in.gcount()));
         if (in.bad()) return std::nullopt;
-        return text.str();
+        return text;
     }
 
     bool Write(fs::path const& path, std::string const& text) {

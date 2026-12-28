@@ -12,24 +12,11 @@
 
 namespace BeatCam {
     namespace {
+        using JsonFile::Member, JsonFile::ReadBool, JsonFile::ReadInt;
         using Value = rapidjson::Value;
-
-        Value const* Member(Value const& obj, char const* key) {
-            auto it = obj.FindMember(key);
-            return it == obj.MemberEnd() ? nullptr : &it->value;
-        }
-
-        void ReadBool(Value const& obj, char const* key, bool& out) {
-            if (auto v = Member(obj, key); v && v->IsBool()) out = v->GetBool();
-        }
 
         void ReadFloat(Value const& obj, char const* key, float& out) {
             if (auto v = Member(obj, key); v && v->IsNumber() && std::isfinite(v->GetFloat())) out = v->GetFloat();
-        }
-
-        void ReadInt(Value const& obj, char const* key, int& out) {
-            if (auto v = Member(obj, key); v && v->IsNumber())
-                out = int(std::clamp(v->GetDouble(), double(std::numeric_limits<int>::min()), double(std::numeric_limits<int>::max())));
         }
 
         void ReadVec3(Value const& obj, char const* key, float (&out)[3]) {
@@ -40,8 +27,7 @@ namespace BeatCam {
             ReadFloat(*v, "z", out[2]);
         }
 
-        // Newtonsoft's StringEnumConverter: a case-insensitive name or the number. Camera2 also
-        // migrated some settings from bools, which map to 0 and 1.
+        // As Newtonsoft's StringEnumConverter reads them, or a bool: Camera2 migrated some settings from bools.
         template <typename E, size_t N>
         void ReadEnum(Value const& obj, char const* key, char const* const (&names)[N], E& out) {
             auto v = Member(obj, key);
@@ -68,19 +54,15 @@ namespace BeatCam {
 
     Range ParseRange(std::string const& text) {
         Range r;
-        auto colon = text.find(':');
-        std::string const lo = text.substr(0, colon);
-        std::string const hi = colon == std::string::npos ? "" : text.substr(colon + 1);
-        char* end = nullptr;
         // strtof also reads "Infinity" and "-Infinity", which is how .NET writes them.
-        if (!lo.empty()) {
-            float v = std::strtof(lo.c_str(), &end);
-            if (end != lo.c_str() && !std::isnan(v)) r.min = v;
-        }
-        if (!hi.empty()) {
-            float v = std::strtof(hi.c_str(), &end);
-            if (end != hi.c_str() && !std::isnan(v)) r.max = v;
-        }
+        auto bound = [](std::string const& side, float& out) {
+            char* end = nullptr;
+            float const v = std::strtof(side.c_str(), &end);
+            if (end != side.c_str() && !std::isnan(v)) out = v;
+        };
+        auto const colon = text.find(':');
+        bound(text.substr(0, colon), r.min);
+        if (colon != std::string::npos) bound(text.substr(colon + 1), r.max);
         return r.min <= r.max && r.min < std::numeric_limits<float>::infinity() &&
                        r.max > -std::numeric_limits<float>::infinity() ? r : Range{};
     }
@@ -227,7 +209,6 @@ namespace BeatCam {
         camera.layer = layer;
         camera.viewRect = {0, 0, 1.f / 3, 1.f / 3};
 
-        // The Side and Back styles isolate the play area in a corner of the output.
         if (style == CameraStyle::Side || style == CameraStyle::Back) {
             camera.type = CameraType::Positionable;
             camera.visible.walls = WallVisibility::Hidden;

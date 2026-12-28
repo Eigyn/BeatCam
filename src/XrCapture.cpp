@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -187,8 +186,7 @@ namespace BeatCam::XrCapture {
             bool portrait = false;
         } pending;  // guarded by mutex
 
-        // The game's frame-submit thread only (Unity's render thread, like the queued calls). After a
-        // failure the game's view shows until the next scene change tries again.
+        // Render thread only. After a failure the game's view shows until the next scene change tries again.
         struct {
             XrSession session = nullptr;  // the one view and swapchain belong to
             XrSpace view = nullptr;
@@ -208,8 +206,8 @@ namespace BeatCam::XrCapture {
         } out;
 
         enum class Image { Drawn, Waiting, Failed };
-        Image Draw(XrSwapchain swapchain, std::vector<uint32_t> const& images, int width, int height,
-                   std::vector<FrameLayer> const& layers, std::optional<uint32_t>& acquired, int64_t timeout);
+        Image Draw(XrSwapchain swapchain, std::vector<uint32_t> const& images, std::vector<FrameLayer> const& layers,
+                   std::optional<uint32_t>& acquired, int64_t timeout);
 
         bool CreateSwapchain(XrSession session, int width, int height, XrSwapchain& swapchain, std::vector<uint32_t>& textures) {
             XrSwapchainCreateInfo info{kTypeSwapchainCreateInfo, nullptr, 0, kUsageColorAttachment | kUsageSampled,
@@ -257,7 +255,7 @@ namespace BeatCam::XrCapture {
                 if (!CreateSwapchain(session, 2, 2, out.blackSwapchain, out.blackImages)) return false;
                 // Once per swapchain, whose first image the compositor has never had.
                 std::optional<uint32_t> acquired;
-                if (Draw(out.blackSwapchain, out.blackImages, 2, 2, {}, acquired, kInfiniteDuration) != Image::Drawn) {
+                if (Draw(out.blackSwapchain, out.blackImages, {}, acquired, kInfiniteDuration) != Image::Drawn) {
                     xr.destroySwapchain(out.blackSwapchain);
                     out.blackSwapchain = nullptr;
                     return false;
@@ -281,8 +279,8 @@ namespace BeatCam::XrCapture {
         // Draws the layers into the swapchain's next image and hands it to the compositor. Waiting: the
         // runtime didn't make the image writable within timeout. It stays acquired in `acquired`, the
         // next call waits for it again, and the compositor keeps the last image released.
-        Image Draw(XrSwapchain swapchain, std::vector<uint32_t> const& images, int width, int height,
-                   std::vector<FrameLayer> const& layers, std::optional<uint32_t>& acquired, int64_t timeout) {
+        Image Draw(XrSwapchain swapchain, std::vector<uint32_t> const& images, std::vector<FrameLayer> const& layers,
+                   std::optional<uint32_t>& acquired, int64_t timeout) {
             if (!acquired) {
                 uint32_t index = 0;
                 XrBase const acquire{kTypeImageAcquireInfo, nullptr};
@@ -300,7 +298,7 @@ namespace BeatCam::XrCapture {
                 return Image::Failed;
             }
             uint32_t const index = *std::exchange(acquired, std::nullopt);
-            bool const ok = index < images.size() && RenderBridge::DrawLayers(images[index], width, height, layers);
+            bool const ok = index < images.size() && RenderBridge::DrawLayers(images[index], layers);
             XrBase const release{kTypeImageReleaseInfo, nullptr};
             xr.releaseImage(swapchain, &release);
             if (!ok) ERROR("Capture: could not draw the frame into the swapchain");
@@ -326,6 +324,7 @@ namespace BeatCam::XrCapture {
             ((bottom->layerFlags & kBlendSourceAlpha) && (bottom->layerFlags & kUnpremultipliedAlpha)))
             return EndFrame(session, info);
         bool active, fresh, held;
+        int width = 0, height = 0;
         {
             std::lock_guard lock(mutex);
             if (pending.held && std::chrono::steady_clock::now() - pending.heldSince > kHoldLimit) {
@@ -336,7 +335,10 @@ namespace BeatCam::XrCapture {
             fresh = active && pending.fresh;
             held = pending.held;
             if (fresh) {
-                out.layers = pending.layers;
+                out.layers.swap(pending.layers);
+                width = pending.width;
+                height = pending.height;
+                out.portrait = pending.portrait;
                 pending.fresh = false;
             }
         }
@@ -345,31 +347,21 @@ namespace BeatCam::XrCapture {
         // A new frame, or the last one if its image wasn't ready then (not while held: its cameras'
         // textures may be gone).
         if (fresh || (out.acquired && !held && session == out.session)) {
-            if (fresh) {
-                int width, height;
-                {
-                    std::lock_guard lock(mutex);
-                    width = pending.width;
-                    height = pending.height;
-                    out.portrait = pending.portrait;
-                }
-                if (!Prepare(session, width, height)) {
-                    out.failed = true;
-                    return EndFrame(session, info);
-                }
+            if (fresh && !Prepare(session, width, height)) {
+                out.failed = true;
+                return EndFrame(session, info);
             }
             // The game's frame never waits long for capture: meanwhile the quad shows the last finished
             // image, or before there is one, the game's own layers go out.
-            auto const image = Draw(out.swapchain, out.images, out.width, out.height, out.layers, out.acquired, kCaptureWaitNs);
+            auto const image = Draw(out.swapchain, out.images, out.layers, out.acquired, kCaptureWaitNs);
             if (image == Image::Failed) {
                 out.failed = true;
                 return EndFrame(session, info);
             }
             if (image == Image::Drawn) out.hasImage = true;
         }
-        // Nothing to add: no image yet, a frame without game layers (BeatCam's would show in the
-        // headset itself), or a held image from a session that has since ended.
-        if (!out.hasImage || info->layerCount == 0 || session != out.session) return EndFrame(session, info);
+        // Nothing to add: no image yet, or a held one from a session that has since ended.
+        if (!out.hasImage || session != out.session) return EndFrame(session, info);
 
         // Cover the recorder's whole frame: an output wider than it loses its sides, a narrower one
         // its top and bottom, but the game's excluded view never shows around it.
@@ -401,9 +393,7 @@ namespace BeatCam::XrCapture {
             layer->next = &out.secure[i];
             // The headset must not see BeatCam through the game's bottom layer. With premultiplied
             // alpha, blending over nothing (black) looks the same as not blending.
-            if (i == 0 && layer->type == kTypeLayerProjection && (layer->layerFlags & kBlendSourceAlpha) &&
-                !(layer->layerFlags & kUnpremultipliedAlpha))
-                layer->layerFlags &= ~kBlendSourceAlpha;
+            if (i == 0) layer->layerFlags &= ~kBlendSourceAlpha;
             out.submit.push_back(layer);
         }
         XrFrameEndInfo frame = *info;
@@ -494,7 +484,7 @@ namespace BeatCam::XrCapture {
             return true;
         }
 
-        // Main thread, at a scene change: a failed install or frame gets one more try.
+        // A failed install or frame gets one more try.
         void AllowRetry() {
             if (installFailed.exchange(false)) installRequested = false;
             RenderBridge::QueueCall([] {
@@ -502,12 +492,10 @@ namespace BeatCam::XrCapture {
                 out.failed = false;
             });
         }
-    }
 
-    namespace {
         // Meta's runtime treats hidden-from-capture layers as protected video, and stops the
         // recorder and casting from capturing the game's audio. The sound is the player's own
-        // game, so set the app's policy back to AudioManager.ALLOW_CAPTURE_BY_ALL. Main thread.
+        // game, so set the app's policy back to AudioManager.ALLOW_CAPTURE_BY_ALL.
         void AllowAudioCapture() {
             constexpr jint kAllowCaptureByAll = 1;
             static jobject audio = nullptr;
@@ -557,12 +545,12 @@ namespace BeatCam::XrCapture {
             lastAudioCheck = now;
             AllowAudioCapture();
         }
-        RenderBridge::QueueCall([layers = std::move(layers), width, height, portrait] {
+        RenderBridge::QueueCall([layers = std::move(layers), width, height, portrait]() mutable {
             if (!installed) return;
             std::lock_guard lock(mutex);
             pending.active = pending.fresh = true;
             pending.held = false;
-            pending.layers = layers;
+            pending.layers = std::move(layers);
             pending.width = width;
             pending.height = height;
             pending.portrait = portrait;
@@ -588,11 +576,16 @@ namespace BeatCam::XrCapture {
             void* ovr = OpenLoaded("libOVRPlugin.so");
             return ovr ? reinterpret_cast<int (*)(float*)>(dlsym(ovr, "ovrp_GetSystemDisplayFrequency2")) : nullptr;
         }();
-        float hz = 0;
-        if (!get || get(&hz) != 0) hz = 0;
-        static float logged = -1;
-        if (hz != logged) {
-            logged = hz;
+        // Wanted every headset frame, but it hardly ever changes.
+        static float hz = -1;
+        static std::chrono::steady_clock::time_point nextQuery{};
+        auto const now = std::chrono::steady_clock::now();
+        if (now < nextQuery) return hz;
+        nextQuery = now + std::chrono::seconds(1);
+        float current = 0;
+        if (!get || get(&current) != 0) current = 0;
+        if (current != hz) {
+            hz = current;
             INFO("Headset refresh rate: {:.0f} Hz{}", hz, get ? "" : " (OVRPlugin has no query)");
         }
         return hz;

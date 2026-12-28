@@ -29,6 +29,6 @@ namespace BeatCam {
         void QueueCall(std::function<void()> call);
         // Render thread only, once a queued command has run: composites layers (back to front)
         // into a GL texture of Unity's share group. False if it could not.
-        bool DrawLayers(uint32_t target, int width, int height, std::vector<FrameLayer> const& layers);
+        bool DrawLayers(uint32_t target, std::vector<FrameLayer> const& layers);
     }
 }

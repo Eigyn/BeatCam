@@ -7,9 +7,9 @@
 #include <map>
 #include <memory>
 #include <optional>
-#include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <dlfcn.h>
@@ -43,6 +43,7 @@
 #include "GlobalNamespace/VRController.hpp"
 #include "HMUI/ViewController.hpp"
 #include "MovementScript.hpp"
+#include "PoseMath.hpp"
 #include "Settings.hpp"
 #include "SpectatorCamera.hpp"
 #include "System/Action.hpp"
@@ -61,7 +62,6 @@
 #include "UnityEngine/EventSystems/IPointerUpHandler.hpp"
 #include "UnityEngine/EventSystems/PointerEventData.hpp"
 #include "UnityEngine/EventSystems/RaycastResult.hpp"
-#include "UnityEngine/Events/UnityAction.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/HideFlags.hpp"
 #include "UnityEngine/LineRenderer.hpp"
@@ -134,10 +134,9 @@ DEFINE_TYPE(BeatCam, StudioTimeline);
 using namespace GlobalNamespace;
 using namespace UnityEngine;
 
-// The scene switch follows the technique of Qounters++ (Metalit, no license: no code reused):
-// push the level's scenes over the menu, keep the level's gameplay off and bring the menu back
-// inside the environment, then pop the scenes to leave. The screens follow the design of Eigyn's
-// Camera2+ studio (script list, keyframe list, keyframe details).
+// The scene switch follows the technique of Qounters++ (Metalit, no license: no code reused): push the
+// level's scenes over the menu, keep its gameplay off, bring the menu back inside the environment, and
+// pop the scenes to leave. The screens follow the design of Eigyn's Camera2+ studio.
 namespace BeatCam::Studio {
     using namespace Ui;
 
@@ -156,14 +155,13 @@ namespace BeatCam::Studio {
 
         // Level objects that stay on (Qounters++ keeps the same ones): the rest of StandardGameplay
         // is the song, notes, HUD, pause menu and the level's own player rig.
-        std::set<std::string> const kKeep{"GameplayData", "BaseGameEffects", "InteropSabersManager", "GameplaySabersManager",
-                                          "GameplayDriversManager"};
+        constexpr std::string_view kKeep[]{"GameplayData", "BaseGameEffects", "InteropSabersManager", "GameplaySabersManager",
+                                           "GameplayDriversManager"};
 
-        // A camera's own FOV when no keyframe sets one (Camera2's default).
-        constexpr float kDefaultFov = 90;
-        // Camera2 needs at least two keyframes in a script.
-        constexpr size_t kMinFrames = 2;
+        constexpr float kDefaultFov = 90;  // Camera2's default, when no keyframe sets one
+        constexpr size_t kMinFrames = 2;   // Camera2 needs two
         Color const kHighlight(0, .75f, 1, 1);
+        Vector3 const kLabelOffset(0, .22f, -.1f);  // from its marker
 
         template <typename F>
         bool Guard(char const* what, F&& f) {
@@ -178,10 +176,8 @@ namespace BeatCam::Studio {
             return false;
         }
 
-        // ---- The studio's screens and the open script ----
-
         struct MarkerLabel {
-            SafePtrUnity<Transform> root;  // a world canvas, turned toward the head
+            SafePtrUnity<Transform> root;
             SafePtrUnity<TMPro::TextMeshProUGUI> text;
         };
 
@@ -192,35 +188,35 @@ namespace BeatCam::Studio {
             SafePtrUnity<TMPro::TextMeshProUGUI> playLabel;
             SafePtrUnity<StudioTimeline> timeline;
             SafePtrUnity<BSML::ModalView> modal;
-            SafePtrUnity<BSML::ModalKeyboard> keyboard;  // Rename's
-            int keyboardFrame = 0;                        // the frame it was built in
+            SafePtrUnity<BSML::ModalKeyboard> keyboard;
+            int keyboardFrame = 0;  // the frame it was built in
             bool showKeyboard = false;
             bool rebuildCenter = true, rebuildLeft = true, rebuildRight = true;
             bool previewOpen = false;
-            std::string status;
+            std::string status, shownTime;  // shownTime: what timeText says
 
             std::map<std::string, std::optional<MovementScript>> scripts;
             std::vector<CameraConfig> cameras;
-            std::string selected;    // the highlighted script
-            MovementScript script;   // its contents, as saved; no frames if unreadable
-            bool editing = false;    // the script is open in the editor
-            int frame = 0;           // the selected keyframe
-            float time = 0;          // the playhead
+            std::string selected;   // a script's name
+            MovementScript script;  // its contents, as saved; no frames if unreadable
+            bool editing = false;
+            int frame = 0;   // the selected keyframe
+            float time = 0;  // the playhead, in seconds
             bool playing = false;
 
-            // In the world while a script is open: a grabbable camera per keyframe, its number,
-            // the path the script takes and a dot at the playhead.
+            // In the world while editing. Each keyframe has a marker and a label.
             std::vector<std::unique_ptr<WorldCamGizmo>> markers;
             std::vector<std::unique_ptr<MarkerLabel>> labels;  // boxed: edits move them, and SafePtrUnity can't be reassigned
             SafePtrUnity<LineRenderer> path;
-            SafePtrUnity<GameObject> dot;
+            SafePtrUnity<Transform> dot;  // at the playhead
             SafePtrUnity<Material> pathMaterial, dotMaterial;
-            int dragging = -1;  // the marker being moved
         };
         Workspace work;
 
         Vector3 Vec(float const (&v)[3]) { return Vector3(v[0], v[1], v[2]); }
-        Pose FramePose(MovementFrame const& f) { return Pose(Vec(f.position), Quaternion::Euler(f.rotation[0], f.rotation[1], f.rotation[2])); }
+        Pose FramePose(MovementFrame const& f) {
+            return Pose(Vec(f.position), PoseMath::Euler<Quaternion>(f.rotation[0], f.rotation[1], f.rotation[2]));
+        }
 
         void SetFramePose(MovementFrame& f, Pose pose) {
             auto const e = pose.rotation.get_eulerAngles();
@@ -229,21 +225,20 @@ namespace BeatCam::Studio {
             std::ranges::copy(rotation, f.rotation);
         }
 
-        // The FOV in effect at frame i: the last keyframe up to it that sets one.
         float FrameFov(MovementScript const& s, int i) {
             for (; i >= 0; --i)
                 if (s.frames[i].fov > 0) return s.frames[i].fov;
             return kDefaultFov;
         }
 
-        // The pose and FOV at a time, interpolated as SpectatorCamera plays the script (from origin).
+        // Interpolated as SpectatorCamera plays the script (from origin).
         std::pair<Pose, float> PoseAt(MovementScript const& s, float time) {
             auto const p = ScriptPointAt(s, time);
             auto const& from = s.frames[p.from];
             auto const& to = s.frames[p.to];
             auto const a = FramePose(from), b = FramePose(to);
             float const fromFov = FrameFov(s, p.from);
-            return {Pose(Vector3::LerpUnclamped(a.position, b.position, p.progress), Quaternion::Lerp(a.rotation, b.rotation, p.progress)),
+            return {Pose(PoseMath::Lerp(a.position, b.position, p.progress), Quaternion::Lerp(a.rotation, b.rotation, p.progress)),
                     to.fov > 0 ? fromFov + (to.fov - fromFov) * p.progress : fromFov};
         }
 
@@ -260,13 +255,6 @@ namespace BeatCam::Studio {
             if (f.eased) text += " · Eased";
             if (f.fov > 0) text += std::format(" · FOV {:.0f}", f.fov);
             return text;
-        }
-
-        std::string Trim(StringW text) {
-            if (!text) return {};
-            auto const s = static_cast<std::string>(text);
-            auto const start = s.find_first_not_of(' ');
-            return start == std::string::npos ? std::string{} : s.substr(start, s.find_last_not_of(' ') - start + 1);
         }
 
         char const* NameError(CameraNameStatus status) {
@@ -292,20 +280,17 @@ namespace BeatCam::Studio {
             if (work.playLabel) work.playLabel->set_text(work.playing ? "Pause" : "Play");
         }
 
-        // ---- World: keyframe markers, path and playhead ----
-
         void ClearWorld() {
-            work.markers.clear();  // their numbers are children of the handles
+            work.markers.clear();  // destroys their numbers too, which are children of the handles
             work.labels.clear();
             if (work.path) Object::Destroy(work.path->get_gameObject());
-            if (work.dot) Object::Destroy(work.dot.ptr());
+            if (work.dot) Object::Destroy(work.dot->get_gameObject());
             for (auto* material : {&work.pathMaterial, &work.dotMaterial})
                 if (*material) Object::Destroy(material->ptr());
             work.path.clear();
             work.dot.clear();
             work.pathMaterial.clear();
             work.dotMaterial.clear();
-            work.dragging = -1;
         }
 
         RectTransform* HmdRect(char const* name, Transform* parent) {
@@ -319,7 +304,7 @@ namespace BeatCam::Studio {
         MarkerLabel NewMarkerLabel(Transform* marker) {
             auto canvas = HmdRect("BeatCam Keyframe Number", marker);
             canvas->get_gameObject()->AddComponent<Canvas*>()->set_renderMode(RenderMode::WorldSpace);
-            canvas->set_localPosition(Vector3(0, .22f, -.1f));
+            canvas->set_localPosition(kLabelOffset);
             canvas->set_localScale(Vector3(.01f, .01f, .01f));
             canvas->set_sizeDelta(Vector2(24, 14));
             auto textRect = HmdRect("BeatCam Keyframe Number Text", canvas);
@@ -352,18 +337,18 @@ namespace BeatCam::Studio {
             if (s.duration > 0) {
                 // Clamped before it becomes an int: a long imported timeline times 20 is past an int's range.
                 int const samples = int(std::clamp(s.duration * 20, 2.0f, 600.0f));
-                for (int k = 0; k <= samples; ++k) points.push_back(PoseAt(s, s.duration * (float(k) / float(samples))).first.position);
+                for (int k = 0; k <= samples; ++k) {
+                    auto const p = ScriptPointAt(s, s.duration * (float(k) / float(samples)));
+                    points.push_back(PoseMath::Lerp(Vec(s.frames[p.from].position), Vec(s.frames[p.to].position), p.progress));
+                }
             } else {
                 for (auto const& f : s.frames) points.push_back(Vec(f.position));
             }
-            ArrayW<Vector3> array(il2cpp_array_size_t(points.size()));
-            for (size_t k = 0; k < points.size(); ++k) array[k] = points[k];
             work.path->set_positionCount(int(points.size()));
-            work.path->SetPositions(array);
+            work.path->SetPositions(Array<Vector3>::From(points));
         }
 
-        // A keyframe's grabbable camera and its number. Edits add, remove and reorder them one at a time,
-        // as each one costs objects, materials and a canvas to build.
+        // Edits add, remove and reorder markers one at a time: each costs objects and a canvas to build.
         void AddMarker(size_t at) {
             if (!work.editing || at > work.markers.size() || at >= work.script.frames.size()) return;
             auto const& marker = *work.markers.insert(work.markers.begin() + at, std::make_unique<WorldCamGizmo>(FramePose(work.script.frames[at])));
@@ -372,7 +357,7 @@ namespace BeatCam::Studio {
 
         void RemoveMarker(size_t at) {
             if (at >= work.markers.size()) return;
-            work.markers.erase(work.markers.begin() + at);  // its number goes with it
+            work.markers.erase(work.markers.begin() + at);
             work.labels.erase(work.labels.begin() + at);
         }
 
@@ -400,13 +385,10 @@ namespace BeatCam::Studio {
             dot->get_transform()->set_localScale(Vector3(.06f, .06f, .06f));
             work.dotMaterial = GlowingMaterial(Color(1, .8f, .2f, 0));
             if (work.dotMaterial) dot->GetComponent<Renderer*>()->set_sharedMaterial(work.dotMaterial.ptr());
-            work.dot = dot;
+            work.dot = dot->get_transform().ptr();
             RefreshWorld();
         }
 
-        // ---- Script edits ----
-
-        // Writes the open script after an edit. False (reported) when it could not be saved.
         bool Save() {
             RetimeMovementScript(work.script);
             work.time = std::clamp(work.time, 0.0f, std::max(0.0f, work.script.duration));
@@ -427,7 +409,7 @@ namespace BeatCam::Studio {
             work.rebuildCenter = work.rebuildLeft = true;
         }
 
-        // After the markers followed the edit (AddMarker, RemoveMarker, SwapMarkers).
+        // Call after the markers followed the edit (AddMarker, RemoveMarker, SwapMarkers).
         bool FramesChanged() {
             bool const saved = Save();
             RefreshWorld();
@@ -438,7 +420,7 @@ namespace BeatCam::Studio {
         void SelectFrame(int i) {
             if (i < 0 || size_t(i) >= work.script.frames.size()) return;
             work.frame = i;
-            work.time = work.script.frames[i].transitionEndTime;  // the moment the script reaches it
+            work.time = work.script.frames[i].transitionEndTime;
             work.playing = false;
             UpdateLabels();
             work.rebuildCenter = work.rebuildLeft = work.rebuildRight = true;
@@ -466,7 +448,7 @@ namespace BeatCam::Studio {
             SelectFrame(std::min(work.frame, int(frames.size()) - 1));
         }
 
-        // A copy of the selected keyframe, 60 cm to its right, so its camera can be grabbed apart from it.
+        // 60 cm to the right of the keyframe it copies, so its camera can be grabbed apart from it.
         void AddFrame() {
             auto& frames = work.script.frames;
             if (frames.empty()) return;
@@ -486,7 +468,7 @@ namespace BeatCam::Studio {
 
         void LoadFiles() {
             work.scripts = LoadMovementScripts();
-            work.cameras = LoadCameraSetup().cameras;
+            work.cameras = LoadCameras();
         }
 
         void SelectScript(std::string const& name) {
@@ -533,7 +515,6 @@ namespace BeatCam::Studio {
             work.modal.clear();
         }
 
-        // Every modal, when the center screen is rebuilt or the studio closes.
         void RemoveModals() {
             RemoveDialog();
             if (work.keyboard && work.keyboard->modalView) RemoveModal(work.keyboard->modalView);
@@ -547,7 +528,7 @@ namespace BeatCam::Studio {
                 Report("A new script could not be created. See BeatCam.log.");
                 return;
             }
-            LoadFiles();
+            work.scripts = LoadMovementScripts();
             SelectScript(*name);
             OpenEditor();
         }
@@ -558,7 +539,7 @@ namespace BeatCam::Studio {
                 Report("The script could not be cloned. See BeatCam.log.");
                 return;
             }
-            LoadFiles();
+            work.scripts = LoadMovementScripts();
             SelectScript(*copy);
             Report("Cloned as " + *copy + ".");
         }
@@ -591,8 +572,8 @@ namespace BeatCam::Studio {
             };
         }
 
-        // Rename's keyboard is shown a frame after it is built: BSML removes the game's key component
-        // at the end of that frame, and a keyboard shown before then shows "q" on every key.
+        // A frame after it is built: BSML removes the game's key component at the end of that frame, and
+        // a keyboard shown before then shows "q" on every key.
         void ShowKeyboardWhenReady() {
             if (!work.showKeyboard || !work.keyboard || Time::get_frameCount() <= work.keyboardFrame) return;
             work.showKeyboard = false;
@@ -639,8 +620,6 @@ namespace BeatCam::Studio {
             Report("");
         }
 
-        // The open script's own settings, in a window that closes when the pointer clicks outside it
-        // (the size of the settings' Rename camera dialog).
         void MoreSettings() {
             RemoveDialog();
             work.modal = BSML::Lite::CreateModal(work.center->get_transform(), Vector2(0, 0), Vector2(94, 43), nullptr, true);
@@ -654,7 +633,7 @@ namespace BeatCam::Studio {
             rows->set_childControlWidth(true);
             rows->set_childForceExpandWidth(true);
             rows->set_spacing(0);
-            // Each explained in a line under it: hover hints draw behind a modal.
+            // Hover hints draw behind a modal, so each setting is explained in a line under it.
             auto note = [&](StringW text) {
                 auto line = BSML::Lite::CreateText(rows, text, TMPro::FontStyles::Normal, 2.6f);
                 line->set_color(Color(1, 1, 1, .6f));
@@ -675,9 +654,6 @@ namespace BeatCam::Studio {
             Settings::MoveCanvasesToUI(work.center.ptr());
         }
 
-        // ---- Screens ----
-
-        // Center, without a script open: the scripts and what to do with the selected one.
         void BuildList(RectTransform* root) {
             bool const has = !work.selected.empty();
             bool const readable = !work.script.frames.empty();
@@ -714,14 +690,12 @@ namespace BeatCam::Studio {
                 Report(std::format("{} scripts · select one to preview, assign, clone, rename or delete.", names.size()));
         }
 
-        // Center, with a script open: its settings, keyframes and the keyframe actions.
         void BuildEditor(RectTransform* root) {
             auto& s = work.script;
             std::vector<std::string> items;
             for (int i = 0; i < int(s.frames.size()); ++i) items.push_back(FrameSummary(s, i));
             List(Panel(root, 0, .1f, .68f, .96f), items, work.frame, [](int index) { SelectFrame(index); });
             int const last = int(s.frames.size()) - 1;
-            // The same column of buttons as the script list's, led by Add.
             auto add = BSML::Lite::CreateUIButton(root, "Add Keyframe", "PlayButton", [] { AddFrame(); });
             if (auto fitter = add->GetComponent<UI::ContentSizeFitter*>()) fitter->set_enabled(false);
             Place(add->get_transform().cast<RectTransform>(), .71f, .8f, 1, .93f);
@@ -749,7 +723,6 @@ namespace BeatCam::Studio {
             else BuildList(root);
         }
 
-        // Right, without a script open: which cameras use the selected script.
         void BuildAssign(RectTransform* root) {
             Label(root, work.selected.empty() ? "No script selected" : "Use \"" + work.selected + "\" on", 3.6f, 0, .9f, 1, 1);
             auto rows = SettingsRows(Panel(root, 0, 0, 1, .88f));
@@ -765,7 +738,6 @@ namespace BeatCam::Studio {
             RowText(rows, any ? "Keyframes are world positions on cameras with From origin on (Cameras > Placement)." : "No positionable cameras. Add one on the Cameras page.");
         }
 
-        // Right, with a script open: the selected keyframe.
         void BuildFrame(RectTransform* root) {
             if (work.script.frames.empty()) return;
             auto const& f = work.script.frames[work.frame];
@@ -826,8 +798,7 @@ namespace BeatCam::Studio {
             SetPlayLabel();
         }
 
-        // A filled image between two fractions of bar's width (and of its height). The game's curved
-        // image: a plain one draws flat, away from the curved screen where the pointer hits it.
+        // The game's curved image: a plain one draws flat, away from the curved screen where the pointer hits it.
         UI::Image* Bar(RectTransform* bar, float x0, float x1, float y0, float y1, float width, Color color, bool raycast = false) {
             auto image = BSML::Lite::CreateImage(bar, BSML::Utilities::ImageResources::GetWhitePixel());
             auto rect = image->get_rectTransform();
@@ -864,7 +835,6 @@ namespace BeatCam::Studio {
             return timeline;
         }
 
-        // Left: the preview (kept while the studio is open), the timeline and Play.
         void BuildLeft() {
             work.rebuildLeft = false;
             auto view = work.left->get_transform();
@@ -879,6 +849,7 @@ namespace BeatCam::Studio {
             work.leftPanel = root->get_gameObject();
             work.timeline.clear();
             work.timeText.clear();
+            work.shownTime.clear();
             work.playLabel.clear();
             auto const& s = work.script;
             if (s.frames.empty()) {
@@ -896,14 +867,12 @@ namespace BeatCam::Studio {
             auto timeline = Timeline(rows->get_transform(), s);
             Hint(timeline, "Drag to scrub through the script. Ticks are keyframes; shaded parts are holds.");
             work.timeline = timeline;
-            // Play and the time, centered at their own widths, in a lower row than the settings use.
             auto transport = Row(rows->get_transform());
             transport->GetComponent<UI::LayoutElement*>()->set_preferredHeight(6);
             auto group = transport->GetComponent<UI::HorizontalLayoutGroup*>();
             group->set_childForceExpandWidth(false);
             group->set_childForceExpandHeight(false);
             group->set_childAlignment(TextAnchor::MiddleCenter);
-            // The same button as Create and Edit, at its own width.
             auto play = BSML::Lite::CreateUIButton(transport, work.playing ? "Pause" : "Play", [] {
                 auto const& script = work.script;
                 if (!work.playing && work.time >= script.duration - .01f) work.time = 0;
@@ -938,20 +907,17 @@ namespace BeatCam::Studio {
             if (s.frames.empty()) return;
             if (work.timeline) work.timeline->UpdateScrub();
 
-            // One marker moves at a time; while it does, the preview looks through it.
-            std::optional<Pose> dragged;
+            int dragged = -1;  // while a marker moves, the preview looks through it
+            auto const hands = work.markers.empty() ? WorldCamGizmo::Hands{} : WorldCamGizmo::ReadHands();
             for (int i = 0; i < int(work.markers.size()); ++i) {
-                auto const change = work.markers[i]->Update();
+                auto const change = work.markers[i]->Update(hands);
                 if (change == WorldCamGizmo::Change::Idle) continue;
-                auto const pose = work.markers[i]->Pose();
                 if (change == WorldCamGizmo::Change::Moving) {
-                    work.dragging = i;
                     work.playing = false;
-                    dragged = pose;
+                    dragged = i;
                     continue;
                 }
-                work.dragging = -1;
-                SetFramePose(s.frames[i], pose);
+                SetFramePose(s.frames[i], work.markers[i]->Pose());
                 if (Save()) Report(std::format("Keyframe {} moved.", i + 1));
                 SelectFrame(i);
                 RefreshWorld();
@@ -970,19 +936,25 @@ namespace BeatCam::Studio {
                 }
                 if (work.timeline) work.timeline->SetTime(work.time);
             }
-            if (work.timeText) work.timeText->set_text(std::format("{:.1f} / {:.1f} s", work.time, s.duration));
+            if (work.timeText) {
+                auto text = std::format("{:.1f} / {:.1f} s", work.time, s.duration);
+                if (text != work.shownTime) work.timeText->set_text(work.shownTime = std::move(text));
+            }
 
-            auto const [pose, fov] = dragged ? std::pair{*dragged, FrameFov(s, work.dragging)} : PoseAt(s, work.time);
+            auto const [pose, fov] = dragged >= 0 ? std::pair{work.markers[dragged]->Pose(), FrameFov(s, dragged)} : PoseAt(s, work.time);
             SetStudioPreviewPose(pose, fov);
-            if (work.dot) work.dot->get_transform()->set_position(pose.position);
-            if (auto head = Camera::get_main()) {
-                auto const eye = head->get_transform()->get_position();
-                for (auto& label : work.labels) {
-                    if (!label->root) continue;
-                    auto const at = label->root->get_position();
-                    Vector3 const away(at.x - eye.x, at.y - eye.y, at.z - eye.z);
-                    if (away.x * away.x + away.y * away.y + away.z * away.z > .0001f) label->root->set_rotation(Quaternion::LookRotation(away));
-                }
+            if (work.dot) work.dot->set_position(pose.position);
+
+            // The numbers turn toward the head.
+            auto head = work.labels.empty() ? UnityW<Camera>() : Camera::get_main();
+            if (!head) return;
+            auto const eye = head->get_transform()->get_position();
+            for (size_t i = 0; i < work.labels.size(); ++i) {
+                auto& root = work.labels[i]->root;
+                if (!root) continue;
+                auto const marker = work.markers[i]->Pose();
+                auto const away = PoseMath::Sub(PoseMath::Add(marker.position, PoseMath::Rotate(marker.rotation, kLabelOffset)), eye);
+                if (PoseMath::Dot(away, away) > .0001f) root->set_rotation(PoseMath::LookRotation<Quaternion>(away));
             }
         }
 
@@ -1018,10 +990,12 @@ namespace BeatCam::Studio {
 
         // ---- Entering and leaving the environment ----
 
+        bool Kept(Transform* object) { return std::ranges::contains(kKeep, static_cast<std::string>(object->get_name())); }
+
         bool Holds(Transform* parent) {
             for (int i = 0, n = parent->get_childCount(); i < n; ++i) {
                 auto child = parent->GetChild(i);
-                if (kKeep.contains(static_cast<std::string>(child->get_name())) || Holds(child)) return true;
+                if (Kept(child) || Holds(child)) return true;
             }
             return false;
         }
@@ -1030,7 +1004,7 @@ namespace BeatCam::Studio {
         void KeepOnly(Transform* parent) {
             for (int i = 0, n = parent->get_childCount(); i < n; ++i) {
                 auto child = parent->GetChild(i);
-                if (kKeep.contains(static_cast<std::string>(child->get_name()))) continue;
+                if (Kept(child)) continue;
                 if (Holds(child)) KeepOnly(child);
                 else child->get_gameObject()->SetActive(false);
             }
@@ -1225,7 +1199,7 @@ namespace BeatCam {
     void StudioTimeline::UpdateScrub() {
         if (!capturedEvent) return;
         auto bounds = track->get_rect();
-        float const width = bounds.get_width();
+        float const width = bounds.m_Width;
         if (width <= 0) return;
 
         Vector2 hit;
@@ -1234,11 +1208,11 @@ namespace BeatCam {
                                                                      capturedEvent->get_pressEventCamera(), byref(hit));
         float x;
         if (controller) {
-            if (!controller->get_isActiveAndEnabled() || !controller->get_poseValid()) {
+            if (!controller->get_isActiveAndEnabled() || !controller->_poseValid) {
                 OnDisable();
                 return;
             }
-            auto aim = controller->get_viewAnchorTransform();
+            auto aim = controller->_viewAnchorTransform;
             if (!aim) aim = controller->get_transform();
             auto const origin = track->InverseTransformPoint(aim->get_position());
             auto const direction = track->InverseTransformVector(aim->get_forward());
@@ -1255,7 +1229,7 @@ namespace BeatCam {
             x = hit.x;
         }
 
-        float const fraction = std::clamp((x - bounds.get_xMin()) / width, 0.0f, 1.0f);
+        float const fraction = std::clamp((x - bounds.m_XMin) / width, 0.0f, 1.0f);
         float const time = fraction * length;
         Studio::Scrub(time);
         SetTime(time);

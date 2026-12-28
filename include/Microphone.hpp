@@ -10,12 +10,11 @@ struct AAudioStreamStruct;
 namespace BeatCam::Microphone {
     enum class Access { NotPatched, NotAllowed, Allowed };
 
-    // Main thread.
+    // Main thread only, both.
     Access GetAccess();
-    // Main thread: shows the headset's microphone permission prompt.
     void RequestAccess();
 
-    // An open microphone stream. onSamples runs on the audio input thread with mono floats.
+    // onSamples runs on the audio input thread with mono floats.
     class Capture {
        public:
         // nullptr without access or if the stream can't open at sampleRate.

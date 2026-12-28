@@ -10,6 +10,7 @@
 #include "JsonFile.hpp"
 #include "MediaClock.hpp"
 #include "MovementScript.hpp"
+#include "PoseMath.hpp"
 #include "Scenes.hpp"
 
 using namespace BeatCam;
@@ -128,6 +129,7 @@ static void SceneTests() {
     std::vector<std::string> const cams = {"Main", "Side", "Top"};
     auto none = ParseScenes("{}");
     Check(ResolveCameras(none, {SceneType::Playing, SceneType::Menu}, cams) == cams, "no Scenes.json: every camera");
+    Check(none.usable && !ParseScenes("[]").usable && !ParseScenes(R"({"customScenes": []})").usable, "a Scenes.json of the wrong shape is flagged");
 
     auto def = ParseScenes(DefaultScenesJson());
     Check(def.scenes.size() == std::size(kSceneNames), "default Scenes.json lists every scene");
@@ -167,8 +169,6 @@ static void MovementTests() {
     a = p.Update(1.0f, std::nullopt, onReached);  // t = 4.5 loops to 0.5
     Check(!a && reached == 0, "loops back to the start");
 
-    // Keyframes already reached aren't walked again every frame: not in a hold at the end, nor in a
-    // later pass of a song-synced loop.
     int calls = 0;
     auto counted = [&](int, bool) { calls++; };
     MovementPlayer hold(&*s);
@@ -186,8 +186,6 @@ static void MovementTests() {
     song.Update(0, 4.7f, counted);
     Check(calls == 0, "a song-synced loop keeps its place in later passes");
 
-    // A looping script's first transition comes from its last keyframe, as the studio previews it, and
-    // a pass that ends between two updates still reaches its last keyframe before the next begins.
     auto pan = ParseMovementScript(R"({"loop": true, "frames": [
         {"position": {"x": 0}, "duration": 1}, {"position": {"x": 10}, "duration": 1}]})");
     if (pan) {
@@ -281,8 +279,6 @@ static void MovementTests() {
               "backward seek restores base FOV when the starting keyframe leaves it unset");
     } else Check(false, "zoom script parses");
 
-    // The same zoom looping: every pass zooms from the camera's own FOV, as the studio previews it,
-    // from the start, after a seek back and in later passes.
     auto zoomLoop = ParseMovementScript(R"({"syncToSong":true,"loop":true,"frames":[{}, {"FOV":60,"duration":4}]})");
     if (zoomLoop) {
         float fov = 90;
@@ -298,7 +294,6 @@ static void MovementTests() {
         Check(zoomed(fresh.Update(0, 2, reachedFov)), "a looping zoom plays again after a seek back");
     } else Check(false, "looping zoom script parses");
 
-    // The studio's scrubbing and saving.
     auto at = [&](float t) { return ScriptPointAt(*s, t); };
     Check(at(0.5f).from == 0 && at(0.5f).to == 0, "holding the first frame at a time");
     Check(at(2).from == 0 && at(2).to == 1 && Near(at(2).progress, 0.5f), "halfway into an eased transition at a time");
@@ -392,6 +387,29 @@ static void CanvasTests() {
           "a one-pixel gap, or nothing over it, leaves a camera showing");
 }
 
+static void PoseMathTests() {
+    using namespace PoseMath;
+    struct V { float x, y, z; };
+    struct Q { float x, y, z, w; };
+    auto near = [](V a, V b) { return Near(a.x, b.x) && Near(a.y, b.y) && Near(a.z, b.z); };
+    V const right{1, 0, 0}, up{0, 1, 0}, forward{0, 0, 1}, v{1, -2, .5f};
+    Check(near(Rotate(Euler<Q>(0, 90, 0), forward), right) && near(Rotate(Euler<Q>(90, 0, 0), forward), {0, -1, 0}) &&
+              near(Rotate(Euler<Q>(0, 0, 90), right), up),
+          "each Euler angle turns the way Unity's does");
+    auto const x = Euler<Q>(20, 0, 0), y = Euler<Q>(0, 130, 0), z = Euler<Q>(0, 0, -35);
+    V const turned = Rotate(y, Rotate(x, Rotate(z, v)));
+    Check(near(Rotate(Euler<Q>(20, 130, -35), v), turned), "Euler angles turn around z, then x, then y");
+    Check(near(Rotate(Mul(y, Mul(x, z)), v), turned), "a product of rotations turns by the right one first");
+    for (V d : {V{1, 2, 3}, V{-2, -.5f, -1}, V{0, 3, 0}}) {
+        auto const look = LookRotation<Q>(d);
+        float const length = std::sqrt(Dot(d, d));
+        Check(near(Rotate(look, forward), {d.x / length, d.y / length, d.z / length}) && Near(Rotate(look, right).y, 0),
+              "a look rotation faces its direction and stays level");
+    }
+    Check(near(Rotate(LookRotation<Q>(V{0, 0, 0}), v), v), "looking nowhere turns nothing");
+    Check(near(Lerp(right, up, .25f), {.75f, .25f, 0}) && near(Sub(Add(v, up), up), v), "vector sums and lerp");
+}
+
 // Which of `frames` headset frames draw, with each frame's time jittered by ±2%.
 static std::string Draws(int fps, float hz, float gameRate, int frames) {
     FramePacer pacer;
@@ -416,6 +434,7 @@ int main() {
     MediaClockTests();
     FramePacerTests();
     CanvasTests();
+    PoseMathTests();
     CameraConfigTests();
     CameraEditTests();
     SceneTests();

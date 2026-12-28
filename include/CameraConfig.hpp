@@ -9,9 +9,8 @@
 
 // Plain C++ (no il2cpp): compiled into the mod and into the on-device tests.
 namespace BeatCam {
-    // Ported from Camera2 Configuration/CameraSettings.cs (MIT). Field names and defaults
-    // match Camera2's JSON, so PC camera files load unchanged. Settings Camera2 has but BeatCam
-    // does not use (render scale, anti-aliasing, VMC, multiplayer, post-processing) are ignored.
+    // Ported from Camera2 Configuration/CameraSettings.cs (MIT). The names and defaults match its JSON, so
+    // PC camera files load unchanged; settings BeatCam doesn't use are ignored.
     enum class CameraType { FirstPerson, Attached, Positionable };
     enum class CameraStyle { Default, Side, Back, ThirdPerson, Avatar };
     enum class WallVisibility { Visible, Transparent, Hidden };
@@ -69,11 +68,9 @@ namespace BeatCam {
         float targetRot[3] = {0, 0, 0};
     };
 
-    // nullopt (with *error set) if the text is not a JSON object.
     std::optional<CameraConfig> ParseCamera(std::string const& name, std::string const& json, std::string* error);
-    // Apply only changed settings to the original Camera2 document.
+    // Writes only what changed into json, so the file keeps the Camera2 settings BeatCam doesn't know.
     std::optional<std::string> PatchCameraJson(std::string const& json, CameraConfig const& before, CameraConfig const& after);
-    // BeatCam's first camera: third person, behind and above the player, in Camera2's format.
     std::string DefaultCameraJson();
     std::optional<std::string> CameraStyleJson(CameraStyle style, int layer);
 

@@ -41,33 +41,29 @@ namespace BeatCam {
         ANativeWindow* InputWindow() const { return window; }
         int Width() const { return settings.width; }
         int Height() const { return settings.height; }
-        std::string const& Path() const { return settings.path; }
         bool AcceptsVideoFrames() const { return !stopRequested; }
-        // Main thread, once per submitted frame: its timestamp in ns. The first call starts
-        // the clock, so video and audio both begin at zero; players ignore any start offset
-        // between tracks (MediaMuxer writes no edit list).
+        // Main thread, once per submitted frame: its timestamp. The first call starts the clock, so
+        // video and audio both begin at zero; players ignore any start offset between tracks
+        // (MediaMuxer writes no edit list).
         int64_t VideoFramePtsNs();
-        // Nanoseconds of recorded time since the first frame (paused time excluded).
+        // Recorded time since the first frame, pauses excluded.
         int64_t ElapsedNs();
-        // Main thread. While paused, audio is dropped and the clock stands still, so the
-        // file continues seamlessly on resume. The caller stops submitting frames.
+        // Main thread. While paused, audio is dropped and the clock stands still, so the file
+        // continues seamlessly on resume. The caller stops submitting frames.
         void SetPaused(bool paused);
 
-        // Audio thread. Interleaved floats; kept as 16-bit stereo. Each call also mixes in the
-        // microphone samples that arrived since, so the voice follows the game audio's clock.
+        // Audio thread. Interleaved floats. Also mixes in the microphone samples that arrived since
+        // the last call, so the voice follows the game audio's clock.
         void PushAudio(float const* samples, int frames, int channels);
-        // Any thread: gains for game audio and the microphone (1 = as captured, 0 for a source that
-        // is off), applied from the next samples on in every recording, so a running one follows the
-        // settings: a microphone turned off is cut at once, including the voice still waiting.
+        // Any thread, for every recording from the next samples on: 1 = as captured, 0 = source off.
         static void SetVolumes(float game, float microphone);
-        // Any thread: the game's audio latency (AudioTimeSyncController), which game audio is held
-        // back by so it matches the picture. Kept for later recordings.
+        // Any thread: the game's audio latency, which game audio is held back by so it matches the
+        // picture. Kept for later recordings.
         static void SetGameAudioDelay(float seconds);
         // After the last frame was swapped into InputWindow(). Safe to call more than once.
         void EndVideoInput();
-        // Main thread. The worker finishes the file once the video input has ended.
-        // immediate: end the video input now instead of waiting for the render thread,
-        // for when the app may be killed before Unity renders again.
+        // Main thread. The worker finishes the file once the video input has ended. immediate: end it
+        // now instead of on the render thread, as the app may be killed before Unity renders again.
         void Stop(bool immediate = false);
 
        private:
@@ -115,23 +111,23 @@ namespace BeatCam {
         std::atomic<bool> acceptAudio = false;
         std::atomic<bool> audioSeen = false;
         std::atomic<int64_t> audioStartUs = 0;
-        std::mutex audioMutex;
-        std::vector<int16_t> audioQueue;  // guarded by audioMutex
+        std::mutex audioMutex;  // guards everything down to delayFrames
+        std::vector<int16_t> audioQueue;
         // Silence for gaps in the audio, as (position in audioQueue, frames). The worker writes it,
-        // so the audio thread never fills seconds of it. Guarded by audioMutex.
+        // so the audio thread never fills seconds of it.
         std::vector<std::pair<size_t, int64_t>> silenceQueue;
-        int64_t audioFramesPushed = 0;    // guarded by audioMutex; includes silence
-        int64_t gapFloor = INT64_MAX, gapWindowUs = 0;  // guarded by audioMutex; see PushAudio
-        // Guarded by audioMutex: stereo game audio waiting out the latency, in a ring of frames made
-        // in Start. The next frame goes in at delayWrite; delayFrames is the wait in force.
+        int64_t audioFramesPushed = 0;  // includes silence
+        int64_t gapFloor = INT64_MAX, gapWindowUs = 0;  // see PushAudio
+        // Stereo game audio waiting out the latency, in a ring of frames. The next frame goes in at
+        // delayWrite; delayFrames is the wait in force.
         std::vector<float> gameDelayLine;
         size_t delayWrite = 0, delayFrames = 0;
         std::mutex microphoneMutex;
         std::vector<float> microphoneQueue;  // mono, guarded by microphoneMutex
-        // Closed in Finish; declared after its queue, so it would close before the queue goes away anyway.
-        std::unique_ptr<Microphone::Capture> microphone;
-        std::vector<int16_t> audioLocal;  // worker only
-        std::vector<std::pair<size_t, int64_t>> silenceLocal;  // worker only
+        std::unique_ptr<Microphone::Capture> microphone;  // after its queue, so it closes first
+        // Worker only.
+        std::vector<int16_t> audioLocal;
+        std::vector<std::pair<size_t, int64_t>> silenceLocal;
         int64_t audioFramesQueued = 0;
         bool audioInputEnded = false;
     };

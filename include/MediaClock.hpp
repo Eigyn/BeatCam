@@ -3,8 +3,7 @@
 #include <cstdint>
 
 namespace BeatCam {
-    // Recording time: wall time since Start minus the time spent paused, so a paused game
-    // leaves no gap in the video. Not thread-safe; Recording guards it.
+    // Wall time since Start minus the time spent paused. Not thread-safe.
     struct MediaClock {
         int64_t startNs = 0;
         int64_t pausedTotalNs = 0;

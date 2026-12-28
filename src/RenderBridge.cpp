@@ -5,10 +5,9 @@
 #include <GLES3/gl31.h>
 
 #include <deque>
-#include <functional>
 #include <mutex>
+#include <string>
 #include <unordered_map>
-#include <vector>
 
 #include "Recording.hpp"
 #include "UnityEngine/GL.hpp"
@@ -36,33 +35,33 @@ namespace BeatCam::RenderBridge {
             EGLConfig config = nullptr;
             EGLContext context = EGL_NO_CONTEXT;
             EGLContext unityContext = EGL_NO_CONTEXT;  // the one ours shares objects with
-            GLuint program = 0;
-            GLuint targetFbo = 0;  // ours, for DrawLayers
+            GLuint programs[3] = {};                   // by color conversion, see Composite
+            GLuint targetFbo = 0;                      // ours, for DrawLayers
             PFNEGLPRESENTATIONTIMEANDROIDPROC presentationTime = nullptr;
             std::unordered_map<Recording*, EGLSurface> surfaces;
         } gl;
 
+        // One triangle that covers the viewport.
         char const* const kVertex = R"(#version 300 es
 out vec2 uv;
 void main() {
-    // One triangle that covers the viewport.
     vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
     uv = p;
     gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
 })";
-        char const* const kFragment = R"(#version 300 es
+        char const* const kFragment = R"(
 precision highp float;
 in vec2 uv;
 uniform sampler2D tex;
-uniform int convert;  // 0 none, 1 linear to sRGB-encoded, 2 sRGB-encoded to linear
 out vec4 color;
-// Sampling an sRGB texture returns linear values; video expects them sRGB-encoded. An sRGB
-// target encodes on write, so it needs linear values.
-vec3 toSrgb(vec3 c) { return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)); }
-vec3 toLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)); }
 void main() {
     vec3 c = texture(tex, uv).rgb;
-    color = vec4(convert == 1 ? toSrgb(c) : convert == 2 ? toLinear(c) : c, 1.0);
+#if CONVERT == 1
+    c = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+#elif CONVERT == 2
+    c = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+#endif
+    color = vec4(c, 1.0);
 })";
 
         GLuint Compile(GLenum type, char const* src) {
@@ -79,23 +78,22 @@ void main() {
             return s;
         }
 
-        bool BuildProgram() {
-            GLuint vs = Compile(GL_VERTEX_SHADER, kVertex), fs = Compile(GL_FRAGMENT_SHADER, kFragment);
-            gl.program = glCreateProgram();
-            glAttachShader(gl.program, vs);
-            glAttachShader(gl.program, fs);
-            glLinkProgram(gl.program);
+        // 0 if it does not build, so the next draw tries again.
+        GLuint BuildProgram(int convert) {
+            std::string const fragment = "#version 300 es\n#define CONVERT " + std::to_string(convert) + kFragment;
+            GLuint vs = Compile(GL_VERTEX_SHADER, kVertex), fs = Compile(GL_FRAGMENT_SHADER, fragment.c_str());
+            GLuint program = glCreateProgram();
+            glAttachShader(program, vs);
+            glAttachShader(program, fs);
+            glLinkProgram(program);
             glDeleteShader(vs);
             glDeleteShader(fs);
             GLint ok = 0;
-            glGetProgramiv(gl.program, GL_LINK_STATUS, &ok);
-            if (!ok) {
-                ERROR("S2: program link failed");
-                // A kept handle would pass for a working program on the next draw.
-                glDeleteProgram(gl.program);
-                gl.program = 0;
-            }
-            return ok;
+            glGetProgramiv(program, GL_LINK_STATUS, &ok);
+            if (ok) return program;
+            ERROR("S2: program link failed");
+            glDeleteProgram(program);
+            return 0;
         }
 
         // Creates our own context in Unity's share group, so Unity's GL state is never touched.
@@ -128,28 +126,25 @@ void main() {
             return true;
         }
 
-        // Draws the layers into the bound framebuffer; our context must be current.
-        void Composite(std::vector<FrameLayer> const& layers, int width, int height, bool srgbTarget) {
-            glViewport(0, 0, width, height);
-            glDisable(GL_BLEND);
-            glDisable(GL_DEPTH_TEST);
-            glDisable(GL_CULL_FACE);
-            glDisable(GL_SCISSOR_TEST);
+        // Draws the layers into the bound framebuffer. Our context must be current; only this draws in it, so
+        // blending, depth, culling and scissor stay off as GL starts. False if a shader did not build.
+        bool Composite(std::vector<FrameLayer> const& layers, bool srgbTarget) {
             glClearColor(0, 0, 0, 1);
             glClear(GL_COLOR_BUFFER_BIT);
-            glUseProgram(gl.program);
-            glActiveTexture(GL_TEXTURE0);
-            glUniform1i(glGetUniformLocation(gl.program, "tex"), 0);
-            GLint const convertLocation = glGetUniformLocation(gl.program, "convert");
-            // Each camera has its own texture; place them like Camera2's screen layout. A
-            // viewport may reach past the frame, which crops that camera as Camera2 does.
             for (auto const& layer : layers) {
+                // Video expects sRGB-encoded values (1), an sRGB target encodes on write and so needs linear
+                // ones (2), and matching values are copied (0).
+                int const convert = layer.linear == srgbTarget ? 0 : layer.linear ? 1 : 2;
+                auto& program = gl.programs[convert];
+                if (!program && !(program = BuildProgram(convert))) return false;
+                glUseProgram(program);
                 glBindTexture(GL_TEXTURE_2D, layer.texture);
-                glUniform1i(convertLocation, srgbTarget ? (layer.linear ? 0 : 2) : (layer.linear ? 1 : 0));
+                // May reach past the frame, which crops that camera as Camera2 does.
                 glViewport(layer.x, layer.y, layer.width, layer.height);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             }
             glBindTexture(GL_TEXTURE_2D, 0);
+            return true;
         }
 
         void DrawFrame(Command const& c) {
@@ -181,8 +176,7 @@ void main() {
             glWaitSync(fence, 0, GL_TIMEOUT_IGNORED);
             glDeleteSync(fence);
 
-            if (gl.program || BuildProgram()) {
-                Composite(c.layers, r->Width(), r->Height(), false);
+            if (Composite(c.layers, false)) {
                 if (gl.presentationTime) gl.presentationTime(gl.display, surface, c.ptsNs);
                 if (!eglSwapBuffers(gl.display, surface)) {
                     ERROR("Could not submit the recording frame (0x{:x})", eglGetError());
@@ -217,7 +211,7 @@ void main() {
                 WARNING("Unity's GL context changed; recreating the encoder context");
                 eglDestroyContext(gl.display, gl.context);
                 gl.context = EGL_NO_CONTEXT;
-                gl.program = 0;
+                for (auto& program : gl.programs) program = 0;
                 gl.targetFbo = 0;
                 gl.ready = false;
             }
@@ -254,7 +248,7 @@ void main() {
 
     void QueueCall(std::function<void()> call) { Issue({.kind = Command::Kind::Call, .call = std::move(call)}); }
 
-    bool DrawLayers(uint32_t target, int width, int height, std::vector<FrameLayer> const& layers) {
+    bool DrawLayers(uint32_t target, std::vector<FrameLayer> const& layers) {
         if (!gl.ready) return false;
         EGLContext const prevContext = eglGetCurrentContext();
         EGLSurface const prevDraw = eglGetCurrentSurface(EGL_DRAW), prevRead = eglGetCurrentSurface(EGL_READ);
@@ -275,8 +269,7 @@ void main() {
         GLint format = 0;
         glBindTexture(GL_TEXTURE_2D, target);
         glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &format);
-        bool const ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && (gl.program || BuildProgram());
-        if (ok) Composite(layers, width, height, format == GL_SRGB8_ALPHA8);
+        bool const ok = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && Composite(layers, format == GL_SRGB8_ALPHA8);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
         // The caller hands the target on in its own context, so that context waits for our draw.
         GLsync after = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);

@@ -1,7 +1,6 @@
 #include "CameraStore.hpp"
 
 #include <algorithm>
-#include <array>
 #include <filesystem>
 #include <string_view>
 #include <tuple>
@@ -53,15 +52,14 @@ namespace BeatCam {
             return false;
         }
 
-        // A Scenes.json the scene toggles can edit: an object whose scene groups, where present, are objects.
-        bool UsableScenesJson(std::string const& text) {
-            rapidjson::Document doc;
-            doc.Parse(text.data(), text.size());
-            if (doc.HasParseError() || !doc.IsObject()) return false;
-            return std::ranges::all_of(std::array{"scenes", "customScenes"}, [&](char const* key) {
-                auto it = doc.FindMember(key);
-                return it == doc.MemberEnd() || it->value.IsObject();
-            });
+        CameraNameStatus CheckNewName(std::string const& name, fs::path const& path, char const* kind) {
+            if (!ValidNewName(name)) return CameraNameStatus::Invalid;
+            std::error_code ec;
+            auto const status = fs::symlink_status(path, ec);
+            // symlink_status can set an error code alongside a known not_found status.
+            if (fs::status_known(status)) return fs::exists(status) ? CameraNameStatus::InUse : CameraNameStatus::Available;
+            ERROR("Could not check the {} directory: {} ({})", kind, ec.message(), ec.value());
+            return CameraNameStatus::Unavailable;
         }
 
         bool CameraReference(rapidjson::Value const& value, std::string const& name) {
@@ -131,13 +129,12 @@ namespace BeatCam {
         }
     }
 
-    CameraSetup LoadCameraSetup() {
-        CameraSetup setup;
+    std::vector<CameraConfig> LoadCameras() {
+        std::vector<CameraConfig> cameras;
         auto const camsDir = CamerasDir();
-        auto const scenesPath = ScenesPath();
         std::error_code ec;
         bool const created = fs::create_directories(camsDir, ec);
-        if (created || (!Exists(scenesPath) && fs::is_empty(camsDir, ec)))
+        if (created || (!Exists(ScenesPath()) && fs::is_empty(camsDir, ec)))
             JsonFile::Write(CameraPath("Main"), DefaultCameraJson());
         for (fs::directory_iterator it(camsDir, ec), end; !ec && it != end; it.increment(ec)) {
             auto const& path = it->path();
@@ -145,24 +142,28 @@ namespace BeatCam {
             auto text = JsonFile::Read(path);
             std::string error;
             auto cam = text ? ParseCamera(path.stem().string(), *text, &error) : std::nullopt;
-            if (cam) setup.cameras.push_back(std::move(*cam));
+            if (cam) cameras.push_back(std::move(*cam));
             else ERROR("Skipping camera {}: {}", path.filename().string(), text ? error : "unreadable");
         }
         if (ec) ERROR("Could not list {}: {}", camsDir.string(), ec.message());
-        std::ranges::sort(setup.cameras, {}, &CameraConfig::name);
+        std::ranges::sort(cameras, {}, &CameraConfig::name);
+        return cameras;
+    }
 
+    ScenesConfig LoadScenes() {
+        ScenesConfig config;
+        auto const scenesPath = ScenesPath();
         auto scenes = JsonFile::Read(scenesPath);
-        if (scenes && !UsableScenesJson(*scenes)) {
-            // One that doesn't parse or has the wrong shape would use every camera, and the scene
-            // toggles can't edit it, so keep it for inspection (as BeatCam.json does) and start over
-            // from the defaults.
+        if (scenes) config = ParseScenes(*scenes);
+        if (!config.usable) {
+            // It would use every camera, so keep it for inspection, as BeatCam.json, and start over from the defaults.
             auto backup = scenesPath;
             backup += ".corrupted";
             for (int i = 1; Exists(backup) && i < 100; ++i) {
                 backup = scenesPath;
                 backup += ".corrupted." + std::to_string(i);
             }
-            ec.clear();
+            std::error_code ec;
             fs::rename(scenesPath, backup, ec);
             if (ec) {
                 ERROR("Scenes.json was unusable and could not be moved: {}", ec.message());
@@ -172,15 +173,19 @@ namespace BeatCam {
             }
         }
         if (!scenes && !Exists(scenesPath)) {
-            scenes = DefaultScenesJson();
-            JsonFile::Write(scenesPath, *scenes);
+            auto const defaults = DefaultScenesJson();
+            JsonFile::Write(scenesPath, defaults);
+            config = ParseScenes(defaults);
         }
-        if (scenes) setup.scenes = ParseScenes(*scenes);
+        return config;
+    }
 
+    CameraSetup LoadCameraSetup() {
+        CameraSetup setup{LoadCameras(), LoadScenes()};
         for (auto const& cam : setup.cameras) {
             for (auto const& name : cam.movement.scripts) {
                 if (!SafeComponent(name) || setup.scripts.contains(name)) continue;
-                auto text = JsonFile::Read(fs::path(DataDir()) / "MovementScripts" / (name + ".json"));
+                auto text = JsonFile::Read(ScriptPath(name));
                 auto script = text ? ParseMovementScript(*text) : std::nullopt;
                 if (script) setup.scripts.emplace(name, std::move(*script));
                 else ERROR("Movement script {} (camera {}) is missing or unreadable", name, cam.name);
@@ -192,7 +197,7 @@ namespace BeatCam {
     std::map<std::string, std::optional<MovementScript>> LoadMovementScripts() {
         std::map<std::string, std::optional<MovementScript>> scripts;
         std::error_code ec;
-        for (fs::directory_iterator it(fs::path(DataDir()) / "MovementScripts", ec), end; !ec && it != end; it.increment(ec)) {
+        for (fs::directory_iterator it(ScriptsDir(), ec), end; !ec && it != end; it.increment(ec)) {
             if (it->path().extension() != ".json") continue;
             auto text = JsonFile::Read(it->path());
             scripts[it->path().stem().string()] = text ? ParseMovementScript(*text) : std::nullopt;
@@ -200,16 +205,8 @@ namespace BeatCam {
         return scripts;
     }
 
-    CameraNameStatus CheckCameraName(std::string const& name) {
-        if (!ValidNewName(name)) return CameraNameStatus::Invalid;
-        std::error_code ec;
-        auto const status = fs::symlink_status(CameraPath(name), ec);
-        // symlink_status can set an error code alongside a known not_found status.
-        if (fs::status_known(status))
-            return fs::exists(status) ? CameraNameStatus::InUse : CameraNameStatus::Available;
-        ERROR("Could not check the camera directory: {} ({})", ec.message(), ec.value());
-        return CameraNameStatus::Unavailable;
-    }
+    CameraNameStatus CheckCameraName(std::string const& name) { return CheckNewName(name, CameraPath(name), "camera"); }
+    CameraNameStatus CheckScriptName(std::string const& name) { return CheckNewName(name, ScriptPath(name), "movement script"); }
 
     std::optional<std::string> AddCamera(std::string name, CameraStyle style, int layer) {
         std::error_code ec;
@@ -282,15 +279,6 @@ namespace BeatCam {
         return after;
     }
 
-    CameraNameStatus CheckScriptName(std::string const& name) {
-        if (!ValidNewName(name)) return CameraNameStatus::Invalid;
-        std::error_code ec;
-        auto const status = fs::symlink_status(ScriptPath(name), ec);
-        if (fs::status_known(status)) return fs::exists(status) ? CameraNameStatus::InUse : CameraNameStatus::Available;
-        ERROR("Could not check the movement script directory: {} ({})", ec.message(), ec.value());
-        return CameraNameStatus::Unavailable;
-    }
-
     std::optional<std::string> CreateMovementScript() {
         std::error_code ec;
         fs::create_directories(ScriptsDir(), ec);
@@ -323,10 +311,10 @@ namespace BeatCam {
     }
 
     namespace {
-        // The cameras using a script: renamed to replacement, or dropped when it is empty.
+        // An empty replacement drops the script.
         bool ChangeScriptUsers(std::string const& name, std::string const& replacement) {
             bool saved = true;
-            for (auto const& camera : LoadCameraSetup().cameras) {
+            for (auto const& camera : LoadCameras()) {
                 if (std::ranges::find(camera.movement.scripts, name) == camera.movement.scripts.end()) continue;
                 bool const ok = UpdateCamera(camera.name, [&](CameraConfig& c) {
                     std::erase(c.movement.scripts, name);

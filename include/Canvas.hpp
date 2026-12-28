@@ -16,7 +16,7 @@ namespace BeatCam::CanvasLayout {
     };
     inline constexpr std::array<Size, 3> kSizes{{{1280, 720, "720p"}, {1920, 1080, "1080p"}, {2560, 1440, "1440p"}}};
 
-    // The preset closest in height, the lower one on a tie.
+    // The lower one on a tie.
     constexpr Size const& Nearest(int height) {
         auto distance = [height](Size const& s) { return s.height > height ? s.height - height : height - s.height; };
         Size const* best = &kSizes[0];
@@ -50,7 +50,6 @@ namespace BeatCam::CanvasLayout {
         return a;
     }
 
-    // Moving stops at the edge without resizing.
     constexpr Area Move(Area a, float x, float y) {
         a = Fit(a);
         a.x = Clamp(x, 0, 1 - a.width);
@@ -58,7 +57,6 @@ namespace BeatCam::CanvasLayout {
         return a;
     }
 
-    // Resizing stops at the edge with the lower-left corner held.
     constexpr Area Resize(Area a, float width, float height) {
         a = Fit(a);
         a.width = Clamp(width, kMinSize, 1 - a.x);
@@ -66,7 +64,7 @@ namespace BeatCam::CanvasLayout {
         return a;
     }
 
-    // The area grown to fill the canvas with its shape kept, centered: one camera shown alone.
+    // Grown to fill the canvas with its shape kept, centered.
     constexpr Area Enlarge(Area a) {
         a = Fit(a);
         float const scale = 1 / (a.width > a.height ? a.width : a.height);

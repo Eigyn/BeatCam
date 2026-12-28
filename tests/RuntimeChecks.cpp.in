@@ -166,8 +166,7 @@ namespace BeatCam { struct FrameLayer { uint32_t texture; int x, y, width, heigh
         bool Prepare(XrSession, int, int) { return true; }
         Image drawn = Image::Drawn;
         int draws = 0;
-        Image Draw(XrSwapchain, std::vector<uint32_t> const&, int, int, std::vector<FrameLayer> const&, std::optional<uint32_t>& acquired,
-                   int64_t timeout) {
+        Image Draw(XrSwapchain, std::vector<uint32_t> const&, std::vector<FrameLayer> const&, std::optional<uint32_t>& acquired, int64_t timeout) {
             assert(timeout <= 10'000'000);  // the game's frame never waits on capture for long
             draws++;
             if (drawn == Image::Waiting) acquired = 0;

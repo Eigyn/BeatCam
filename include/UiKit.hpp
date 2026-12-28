@@ -51,9 +51,16 @@ namespace BeatCam::Ui {
         return button;
     }
 
-    // A pointer hover tooltip explaining a setting.
     inline void Hint(UnityEngine::Component* setting, std::string const& text) {
         BSML::Lite::AddHoverHint(setting->get_gameObject(), text);
+    }
+
+    // A name as typed on the keyboard, without the spaces around it.
+    inline std::string Trim(StringW text) {
+        if (!text) return {};
+        auto const s = static_cast<std::string>(text);
+        auto const start = s.find_first_not_of(' ');
+        return start == std::string::npos ? std::string{} : s.substr(start, s.find_last_not_of(' ') - start + 1);
     }
 
     inline void RowButton(UnityEngine::GameObject* rows, StringW text, std::string const& hint, std::function<void()> onClick) {
@@ -93,7 +100,7 @@ namespace BeatCam::Ui {
         return layout->get_gameObject();
     }
 
-    // A row whose children share its width: it fills a panel, or is one 8-unit row of a vertical group.
+    // Fills a panel, or is one 8-unit row of a vertical group.
     inline UnityEngine::GameObject* Row(UnityEngine::Transform* parent) {
         auto row = BSML::Lite::CreateHorizontalLayoutGroup(parent);
         if (auto fitter = row->GetComponent<UnityEngine::UI::ContentSizeFitter*>()) fitter->set_enabled(false);
@@ -116,12 +123,11 @@ namespace BeatCam::Ui {
         panel.clear();
     }
 
-    // The game's selectable list, filling parent, with selected (if any) highlighted and centered.
     inline BSML::CustomListTableData* List(UnityEngine::RectTransform* parent, std::vector<std::string> const& items, int selected,
                                            std::function<void(int)> onSelect) {
         auto size = parent->get_rect();
         auto list = BSML::Lite::CreateScrollableList(parent, UnityEngine::Vector2(0, 0),
-                                                     UnityEngine::Vector2(size.get_width(), size.get_height()), std::move(onSelect));
+                                                     UnityEngine::Vector2(size.m_Width, size.m_Height), std::move(onSelect));
         auto column = list->get_transform()->get_parent().cast<UnityEngine::RectTransform>();
         if (auto fitter = column->GetComponent<UnityEngine::UI::ContentSizeFitter*>()) fitter->set_enabled(false);
         Place(column, 0, 0, 1, 1);

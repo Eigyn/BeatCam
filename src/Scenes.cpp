@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-#include "beatsaber-hook/shared/rapidjson/include/rapidjson/document.h"
+#include "JsonFile.hpp"
 
 namespace BeatCam {
     namespace {
@@ -13,25 +13,22 @@ namespace BeatCam {
                     if (v.IsString()) out.emplace_back(v.GetString());
             return out;
         }
-
-        bool Contains(std::vector<std::string> const& list, std::string const& name) {
-            return std::find(list.begin(), list.end(), name) != list.end();
-        }
     }
 
     ScenesConfig ParseScenes(std::string const& json) {
         ScenesConfig c;
         rapidjson::Document doc;
-        doc.Parse(json.c_str());
-        if (doc.HasParseError() || !doc.IsObject()) return c;
-        if (auto it = doc.FindMember("scenes"); it != doc.MemberEnd() && it->value.IsObject()) {
-            for (auto& m : it->value.GetObject())
+        doc.Parse(json.data(), json.size());
+        c.usable = !doc.HasParseError() && doc.IsObject();
+        if (!c.usable) return c;
+        if (auto group = JsonFile::Member(doc, "scenes"); group && group->IsObject()) {
+            for (auto& m : group->GetObject())
                 for (size_t i = 0; i < std::size(kSceneNames); i++)
                     if (m.name.GetString() == std::string_view(kSceneNames[i])) c.scenes[SceneType(i)] = Names(m.value);
-        }
-        if (auto it = doc.FindMember("customScenes"); it != doc.MemberEnd() && it->value.IsObject()) {
-            for (auto& m : it->value.GetObject()) c.customScenes[m.name.GetString()] = Names(m.value);
-        }
+        } else if (group) c.usable = false;
+        if (auto group = JsonFile::Member(doc, "customScenes"); group && group->IsObject()) {
+            for (auto& m : group->GetObject()) c.customScenes[m.name.GetString()] = Names(m.value);
+        } else if (group) c.usable = false;
         return c;
     }
 
@@ -48,7 +45,7 @@ namespace BeatCam {
             std::vector<std::string> out;
             if (auto it = config.scenes.find(type); it != config.scenes.end())
                 for (auto& name : it->second)
-                    if (Contains(existing, name) && !Contains(out, name)) out.push_back(name);
+                    if (std::ranges::contains(existing, name) && !std::ranges::contains(out, name)) out.push_back(name);
             return out;
         };
         for (auto type : candidates) {

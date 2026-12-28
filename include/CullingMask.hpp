@@ -2,7 +2,7 @@
 
 #include "CameraConfig.hpp"
 
-// Plain C++ (no il2cpp): compiled into the mod and into the on-device tests.
+// Plain C++ (no il2cpp), so the tests build it too.
 namespace BeatCam {
     // Ported from Camera2 Utils/VisibilityMasks.cs (MIT): the game layers BeatCam toggles.
     namespace Layer {

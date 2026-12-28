@@ -6,8 +6,6 @@
 #include "GlobalNamespace/BeatmapCharacteristicSO.hpp"
 #include "GlobalNamespace/BeatmapKey.hpp"
 #include "GlobalNamespace/FlyingScoreEffect.hpp"
-#include "TMPro/TextMeshPro.hpp"
-#include "UnityEngine/Vector3.hpp"
 #include "GlobalNamespace/GameplayCoreInstaller.hpp"
 #include "GlobalNamespace/GameplayCoreSceneSetupData.hpp"
 #include "GlobalNamespace/MainFlowCoordinator.hpp"
@@ -18,11 +16,14 @@
 #include "Settings.hpp"
 #include "SpectatorCamera.hpp"
 #include "Studio.hpp"
+#include "TMPro/TextMeshPro.hpp"
 #include "UnityEngine/Color.hpp"
+#include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/SceneManagement/Scene.hpp"
 #include "UnityEngine/SceneManagement/SceneManager.hpp"
-#include "UnityEngine/GameObject.hpp"
+#include "UnityEngine/SpriteRenderer.hpp"
 #include "UnityEngine/Transform.hpp"
+#include "UnityEngine/Vector3.hpp"
 #include "beatsaber-hook/shared/utils/hooking.hpp"
 #include "beatsaber-hook/shared/utils/il2cpp-functions.hpp"
 #include "custom-types/shared/register.hpp"
@@ -118,6 +119,8 @@ MAKE_HOOK_MATCH_NO_CATCH(FlyingScoreEffect_InitAndPresent, &GlobalNamespace::Fly
     Guarded("Moving the flying score's layer", [&] {
         if (!self->_text) return;
         int const layer = self->_text->get_gameObject()->get_layer();
+        // The game reuses its effects, which keep their layers, so each one is moved only once.
+        if (auto outline = self->_maxCutDistanceScoreIndicator; outline && outline->get_gameObject()->get_layer() == layer) return;
         for (auto part : self->GetComponentsInChildren<UnityEngine::Transform*>(true)) part->get_gameObject()->set_layer(layer);
     });
 }

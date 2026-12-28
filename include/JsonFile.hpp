@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <string>
 
@@ -12,6 +14,21 @@ namespace BeatCam::JsonFile {
     std::optional<std::string> Read(std::filesystem::path const& path);
     bool Write(std::filesystem::path const& path, std::string const& text);
     bool Write(std::filesystem::path const& path, rapidjson::Document const& document);
+
+    inline rapidjson::Value const* Member(rapidjson::Value const& object, char const* key) {
+        auto it = object.FindMember(key);
+        return it == object.MemberEnd() ? nullptr : &it->value;
+    }
+
+    // A missing key, or one of another type, leaves out as it is.
+    inline void ReadBool(rapidjson::Value const& object, char const* key, bool& out) {
+        if (auto v = Member(object, key); v && v->IsBool()) out = v->GetBool();
+    }
+
+    inline void ReadInt(rapidjson::Value const& object, char const* key, int& out, int lo = std::numeric_limits<int>::min(),
+                        int hi = std::numeric_limits<int>::max()) {
+        if (auto v = Member(object, key); v && v->IsNumber()) out = int(std::clamp(v->GetDouble(), double(lo), double(hi)));
+    }
 
     inline std::optional<std::string> Serialize(rapidjson::Document const& document) {
         rapidjson::StringBuffer text;
