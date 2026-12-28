@@ -77,6 +77,13 @@ namespace BeatCam::CanvasLayout {
         return a;
     }
 
+    enum class PreviewMode { All, Selected, Magnified };
+
+    // Filtering out other cameras must leave this camera in its recorded position.
+    constexpr Area PreviewArea(Area area, PreviewMode mode) {
+        return mode == PreviewMode::Magnified ? Enlarge(area) : area;
+    }
+
     struct Pixels {
         int x, y, width, height;
     };

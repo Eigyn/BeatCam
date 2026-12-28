@@ -42,6 +42,7 @@
 #include "UnityEngine/UI/ContentSizeFitter.hpp"
 #include "UnityEngine/UI/HorizontalLayoutGroup.hpp"
 #include "UnityEngine/UI/LayoutElement.hpp"
+#include "UnityEngine/UI/RawImage.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
 #include "bsml/shared/BSML.hpp"
 #include "bsml/shared/BSML/Components/Backgroundable.hpp"
@@ -50,6 +51,7 @@
 #include "bsml/shared/BSML/Components/ScrollView.hpp"
 #include "bsml/shared/BSML/Components/Settings/IncrementSetting.hpp"
 #include "bsml/shared/BSML/Components/Settings/SliderSetting.hpp"
+#include "UnityEngine/Texture2D.hpp"
 #include "UnityEngine/Time.hpp"
 #include "bsml/shared/BSML/Components/Settings/ToggleSetting.hpp"
 #include "UnityEngine/UI/Toggle.hpp"
@@ -88,8 +90,35 @@ using namespace UnityEngine;
 
 namespace BeatCam::Settings {
     using namespace Ui;
+    using CanvasLayout::PreviewMode;
 
     namespace {
+        // Draw the two lens icons once. The game's text font need not have a magnifier glyph.
+        Texture2D* MagnifierIcon(bool magnified) {
+            static SafePtrUnity<Texture2D> icons[2];
+            auto& icon = icons[magnified];
+            if (!icon) {
+                constexpr int size = 64;
+                ArrayW<Color> pixels(size * size);
+                for (int y = 0; y < size; ++y) {
+                    for (int x = 0; x < size; ++x) {
+                        float const dx = x - 25.f, dy = y - 38.f;
+                        float const lens = std::abs(std::hypot(dx, dy) - 19) - 2.8f;
+                        float const t = std::clamp((dx - dy) * .5f, 13.f, 31.f);
+                        float const handle = std::hypot(dx - t, dy + t) - 3.5f;
+                        float mark = std::max(std::abs(dx) - 10, std::abs(dy) - 2);
+                        if (!magnified) mark = std::min(mark, std::max(std::abs(dy) - 10, std::abs(dx) - 2));
+                        float const alpha = std::clamp(.5f - std::min({lens, handle, mark}), 0.f, 1.f);
+                        pixels[y * size + x] = Color(1, 1, 1, alpha);
+                    }
+                }
+                icon = Texture2D::New_ctor(size, size);
+                icon->SetPixels(pixels);
+                icon->Apply(true, true);
+            }
+            return icon.ptr();
+        }
+
         enum class Page { Cameras, Scenes, Canvas, Recording, Scripts };
         enum class CameraTab { General, Placement, Visibility, Smoothing, Display };
         enum class SceneTab { Scenes, Custom };
@@ -264,7 +293,7 @@ namespace BeatCam::Settings {
         SafePtrUnity<HMUI::CurvedTextMeshPro> statusText;
         SafePtrUnity<HMUI::CurvedTextMeshPro> layerText;  // the camera list's layer value
         bool displayRevealed = false;                      // Move Display shows the Display sub tab from then on
-        bool soloSelected = false;                         // Show Selected Cam: the monitor shows only the selected camera
+        PreviewMode previewMode = PreviewMode::All;
         // Display's X, Y, Width and Height, refreshed in place when the selection changes.
         std::array<SafePtrUnity<BSML::SliderSetting>, 4> displayControls;
         // Seconds until the menu output catches up with camera edits, or below 0 for none. A slider
@@ -313,6 +342,7 @@ namespace BeatCam::Settings {
             if (names(setup) != before) rebuildList = rebuildPreview = true;
             if (!CurrentCamera()) {
                 selected = setup.cameras.empty() ? "" : setup.cameras.front().name;
+                if (setup.cameras.empty()) previewMode = PreviewMode::All;
                 rebuildList = rebuildPreview = true;
             }
             if (syncOutput) SyncMenuOutput(config, setup);
@@ -335,7 +365,7 @@ namespace BeatCam::Settings {
             selected = name;
             Report("");
             ShowLayer();
-            if (soloSelected) rebuildPreview = true;  // the monitor shows the new camera alone
+            if (previewMode != PreviewMode::All) rebuildPreview = true;  // the monitor shows the new camera alone
             else SelectPreviewCamera(name);
             ShowTitle();
             if (OnDisplayTab() && RefreshDisplay()) return;
@@ -344,9 +374,8 @@ namespace BeatCam::Settings {
 
         bool OnDisplayTab() const { return page == Page::Cameras && CameraTab(subTab[int(Page::Cameras)]) == CameraTab::Display; }
 
-        // How the monitor shows a camera: with Show Selected Cam, the selected one alone, grown to fill it.
         CameraConfig Monitored(CameraConfig camera) const {
-            if (soloSelected) camera.viewRect = CanvasLayout::Enlarge(camera.viewRect);
+            camera.viewRect = CanvasLayout::PreviewArea(camera.viewRect, previewMode);
             return camera;
         }
 
@@ -634,14 +663,30 @@ namespace BeatCam::Settings {
             for (auto const& camera : setup.cameras) names.push_back(camera.name);
             auto const picked = std::ranges::find(setup.cameras, selected, &CameraConfig::name);
             bool const hasCamera = picked != setup.cameras.end();
+            bool const soloSelected = previewMode != PreviewMode::All;
             auto solo = Button(root, soloSelected ? "Show All Cams" : "Show Selected Cam", .02f, 1, .66f, 1.13f, [this] {
-                StopMoving();  // the monitor and its handle are rebuilt
-                soloSelected = !soloSelected;
-                rebuildPreview = rebuildList = true;  // and the button relabeled
+                StopMoving();
+                previewMode = previewMode == PreviewMode::All ? PreviewMode::Selected : PreviewMode::All;
+                rebuildPreview = rebuildList = true;
             });
             solo->set_interactable(hasCamera);
-            Hint(solo, soloSelected ? "Show every camera on the preview again, as the video stacks them."
-                                    : "Show only the selected camera on the preview, filling it.");
+            Hint(solo, soloSelected ? "Show all cameras in their recorded positions."
+                                    : "Show only the selected camera at its size and position on the canvas.");
+            if (hasCamera && soloSelected) {
+                bool const magnified = previewMode == PreviewMode::Magnified;
+                auto zoom = Button(root, "", .69f, 1, .82f, 1.13f, [this] {
+                    StopMoving();
+                    previewMode = previewMode == PreviewMode::Magnified ? PreviewMode::Selected : PreviewMode::Magnified;
+                    rebuildPreview = rebuildList = true;
+                });
+                Hint(zoom, magnified ? "Restore the camera's size and position on the preview." : "Magnify the selected camera.");
+                auto icon = Panel(zoom->get_transform(), .5f, .5f, .5f, .5f);
+                icon->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_ignoreLayout(true);
+                icon->set_sizeDelta(Vector2(5.5f, 5.5f));
+                auto image = icon->get_gameObject()->AddComponent<UI::RawImage*>();
+                image->set_texture(MagnifierIcon(magnified));
+                image->set_raycastTarget(false);
+            }
             List(Panel(root, .02f, .03f, .66f, .82f), names, hasCamera ? int(picked - setup.cameras.begin()) : -1, [this](int index) {
                 if (index >= 0 && size_t(index) < setup.cameras.size()) Select(setup.cameras[index].name);
             });
@@ -690,7 +735,7 @@ namespace BeatCam::Settings {
             auto root = Panel(previewView->get_transform(), -.06f, .03f, 1.06f, .97f);
             previewPanel = root->get_gameObject();
             auto shown = setup;
-            if (auto camera = CurrentCamera(); camera && soloSelected) shown.cameras = {Monitored(*camera)};
+            if (auto camera = CurrentCamera(); camera && previewMode != PreviewMode::All) shown.cameras = {Monitored(*camera)};
             OpenCameraPreview(root, config, shown, selected);
             ShowTitle();  // the title bar names the highlighted camera
         }
