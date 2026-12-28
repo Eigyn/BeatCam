@@ -1,6 +1,6 @@
 # Third-party notices
 
-BeatCam's own code is covered by the [MIT license](LICENSE). The projects below retain their own licenses.
+BeatCam's own code is covered by the [Apache License 2.0](LICENSE). The projects below retain their own licenses.
 
 ## Camera2
 

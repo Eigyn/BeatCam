@@ -23,7 +23,7 @@
     },
     "ndk": "^27.2.12479018",
     "qmodIncludeDirs": ["./build", "./extern/libs"],
-    "qmodIncludeFiles": [],
+    "qmodIncludeFiles": ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"],
     "qmodOutput": "BeatCam.qmod"
   },
   "dependencies": [

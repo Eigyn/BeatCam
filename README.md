@@ -36,6 +36,6 @@ See [third-party notices](THIRD_PARTY_NOTICES.md) for the Camera2 port details, 
 
 ## Other stuff
 - Built with QPM and Android NDK 27
-- Mod is MIT licensed. 
+- Mod is Apache 2.0 licensed. 
 
 
