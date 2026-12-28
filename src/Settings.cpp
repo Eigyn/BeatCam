@@ -724,7 +724,7 @@ namespace BeatCam::Settings {
             layerText = Label(root, "", 3.6f, .79f, .06f, .89f, .20f);
             ShowLayer();
 
-            Label(root, std::string("BeatCam v") + VERSION, 3, .02f, -.10f, .66f, -.01f)->set_color(Color(1, 1, 1, .5f));
+            Label(root, "BeatCam v" VERSION " by Eigyn", 3, .02f, -.10f, .66f, -.01f)->set_color(Color(1, 1, 1, .5f));
             MoveCanvasesToUI(cameraListView.ptr());
         }
 
