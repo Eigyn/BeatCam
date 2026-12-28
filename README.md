@@ -10,6 +10,8 @@ I didnt want to straight up copy Camera2 entirely because thats lame, allthough 
 
 *You have no idea how long it took me to get this mostly bug free...*
 
+### THIS IS NOT THE SAME [BEATCAM](https://github.com/RainzDev/BeatCam) BY `RAINZDEV`! Please go check their mod out! This mod works entirely different from theirs, and is also a little older.
+
 ## Goodies
 
 The mod itself has most of what Camera2 has (because Camera2 was ported obviously). 
@@ -17,7 +19,6 @@ The mod itself has most of what Camera2 has (because Camera2 was ported obviousl
 > first person and positionable cameras, scenes, movement scripts, a literal movement script creation studio, in game recording, camera smoothing, a portrait mode for 9:16 streams / recordings, just to name a few...
 
 works for BS game version `1.40.8_7379` only, no other version.
-### THERE IS NO PACKAGED `.QMOD` RELEASE, as I am already finished with this mod and dont plan on releasing it publicly...
 
 If you want to build, use **Build.cmd**. Youll need **Powershell 7**, **CMake**, **Ninja**, and **QPM**. run `qpm ndk resolve --download` once beforehand in the project folder to setup NDK, and then run `.\build.cmd`. It will build and package the .qmod for you. Install with MBF.
 
@@ -29,6 +30,7 @@ If you want to build, use **Build.cmd**. Youll need **Powershell 7**, **CMake**,
 - **Fernthedev and QuestPackageManager contributors** for [paperlog](https://github.com/Fernthedev/paperlog), [bs-cordl](https://github.com/QuestPackageManager/bs-cordl), and [QPM](https://github.com/QuestPackageManager/QPM.CLI).
 - **Metalit** for [Qounters++](https://github.com/Metalit/Qounters) scene-switching idea used in movement script studio.
 - **Lauriethefish, danrouse, and Bobby Shmurner** for the [Quest mod template](https://github.com/Lauriethefish/quest-mod-template).
+- **[SyncVRFN](https://www.youtube.com/@SyncVRFN)** for the mod suggestion.
 
 See [third-party notices](THIRD_PARTY_NOTICES.md) for the Camera2 port details, additional credits, and license notices.
 
