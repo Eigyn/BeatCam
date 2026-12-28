@@ -42,7 +42,6 @@
 #include "UnityEngine/UI/ContentSizeFitter.hpp"
 #include "UnityEngine/UI/HorizontalLayoutGroup.hpp"
 #include "UnityEngine/UI/LayoutElement.hpp"
-#include "UnityEngine/UI/RawImage.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
 #include "bsml/shared/BSML.hpp"
 #include "bsml/shared/BSML/Components/Backgroundable.hpp"
@@ -51,6 +50,7 @@
 #include "bsml/shared/BSML/Components/ScrollView.hpp"
 #include "bsml/shared/BSML/Components/Settings/IncrementSetting.hpp"
 #include "bsml/shared/BSML/Components/Settings/SliderSetting.hpp"
+#include "UnityEngine/Sprite.hpp"
 #include "UnityEngine/Texture2D.hpp"
 #include "UnityEngine/Time.hpp"
 #include "bsml/shared/BSML/Components/Settings/ToggleSetting.hpp"
@@ -94,8 +94,8 @@ namespace BeatCam::Settings {
 
     namespace {
         // Draw the two lens icons once. The game's text font need not have a magnifier glyph.
-        Texture2D* MagnifierIcon(bool magnified) {
-            static SafePtrUnity<Texture2D> icons[2];
+        Sprite* MagnifierIcon(bool magnified) {
+            static SafePtrUnity<Sprite> icons[2];
             auto& icon = icons[magnified];
             if (!icon) {
                 constexpr int size = 64;
@@ -112,9 +112,10 @@ namespace BeatCam::Settings {
                         pixels[y * size + x] = Color(1, 1, 1, alpha);
                     }
                 }
-                icon = Texture2D::New_ctor(size, size);
-                icon->SetPixels(pixels);
-                icon->Apply(true, true);
+                auto texture = Texture2D::New_ctor(size, size);
+                texture->SetPixels(pixels);
+                texture->Apply();
+                icon = BSML::Utilities::LoadSpriteFromTexture(texture);
             }
             return icon.ptr();
         }
@@ -683,8 +684,9 @@ namespace BeatCam::Settings {
                 auto icon = Panel(zoom->get_transform(), .5f, .5f, .5f, .5f);
                 icon->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_ignoreLayout(true);
                 icon->set_sizeDelta(Vector2(5.5f, 5.5f));
-                auto image = icon->get_gameObject()->AddComponent<UI::RawImage*>();
-                image->set_texture(MagnifierIcon(magnified));
+                // Match the curved button surface. A flat RawImage drifts away on the side panel.
+                auto image = BSML::Lite::CreateImage(icon, MagnifierIcon(magnified));
+                Place(image->get_rectTransform().ptr(), 0, 0, 1, 1);
                 image->set_raycastTarget(false);
             }
             List(Panel(root, .02f, .03f, .66f, .82f), names, hasCamera ? int(picked - setup.cameras.begin()) : -1, [this](int index) {
