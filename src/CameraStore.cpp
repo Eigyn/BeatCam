@@ -155,7 +155,6 @@ namespace BeatCam {
         auto scenes = JsonFile::Read(scenesPath);
         if (scenes) config = ParseScenes(*scenes);
         if (!config.usable) {
-            // It would use every camera, so keep it for inspection, as BeatCam.json, and start over from the defaults.
             auto backup = scenesPath;
             backup += ".corrupted";
             for (int i = 1; Exists(backup) && i < 100; ++i) {
@@ -310,7 +309,6 @@ namespace BeatCam {
     }
 
     namespace {
-        // An empty replacement drops the script.
         bool ChangeScriptUsers(std::string const& name, std::string const& replacement) {
             bool saved = true;
             for (auto const& camera : LoadCameras()) {
@@ -368,7 +366,7 @@ namespace BeatCam {
     }
 
     bool AddCustomScene(std::string const& name) {
-        // "Automatic" is the scene picker's built-in choice, so a scene with that name couldn't be picked.
+        // The scene picker's own choice is called "Automatic".
         if (!ValidNewName(name) || name == "Automatic") return false;
         return EditScene("customScenes", [&](auto& group, auto& allocator) {
             if (group.HasMember(name.c_str())) return false;

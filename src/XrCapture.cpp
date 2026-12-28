@@ -20,8 +20,7 @@
 #include "logging.hpp"
 #include "scotland2/shared/modloader.h"
 
-// The few OpenXR 1.0 types and values used here, declared from the OpenXR specification
-// (registry.khronos.org/OpenXR). The game's loader and runtime provide the functions.
+// The few OpenXR types and values used here, declared from the specification (registry.khronos.org/OpenXR).
 namespace {
     using XrResult = int32_t;
     using XrStructureType = int32_t;
@@ -154,27 +153,18 @@ namespace {
 
 namespace BeatCam::XrCapture {
     namespace {
-        // Measured in Quest 3 recordings (1920x1080). The recorder shows the left eye's view with
-        // its picture facing straight ahead, cut off-center: as tangents (sideways or up distance
-        // over distance ahead), 0.839 to each side and centered 0.105 below. So BeatCam's frame
-        // faces straight ahead too, moved down; tilting it would make its top look narrower.
-        // Set to portrait (1080x1920), the recorder's frame is this one turned on its side around the same center.
-        // A Quest 3S's recorder and streams (BeamXR) show the same size centered straight ahead,
-        // measured from a landscape and a portrait stream.
-        // shortcut: Quest 3 and 3S only; other headsets use the Quest 3's numbers until measured.
+        // Measured in Quest 3 recordings, as tangents: the recorder looks straight ahead, 0.839 to each side and
+        // centered 0.105 below. A Quest 3S's recorder and streams have the same size, centered straight ahead.
+        // shortcut: other headsets use the Quest 3's numbers until measured.
         constexpr float kRecorderHalfWidth = 0.839f;
-        constexpr float kRecorderHalfHeight = kRecorderHalfWidth * 9 / 16;  // the recorder's frame is 16:9
-        std::atomic<float> recorderCenterY = -0.105f;  // set by headset in Show
+        constexpr float kRecorderHalfHeight = kRecorderHalfWidth * 9 / 16;
+        std::atomic<float> recorderCenterY = -0.105f;
         constexpr float kMargin = 1.02f;  // a little bigger, so the eye's offset leaves no black edge
         constexpr float kDistance = 5.0f;  // meters; far enough that the eye offset barely shifts it
 
-        // A failed install is tried again at the next scene change (Hold or Stop), not every frame.
         std::atomic<bool> installRequested = false, installed = false, installFailed = false;
 
-        // Long enough for a menu-to-song or song-to-menu load.
         constexpr auto kHoldLimit = std::chrono::seconds(8);
-        // How long the game's frame waits for a capture image. One the runtime is slower to hand over
-        // is waited for again on later frames, while capture keeps the last finished image.
         constexpr int64_t kCaptureWaitNs = 1'000'000;
 
         std::mutex mutex;
@@ -186,13 +176,13 @@ namespace BeatCam::XrCapture {
             bool portrait = false;
         } pending;  // guarded by mutex
 
-        // Render thread only. After a failure the game's view shows until the next scene change tries again.
+        // Render thread only.
         struct {
-            XrSession session = nullptr;  // the one view and swapchain belong to
+            XrSession session = nullptr;
             XrSpace view = nullptr;
             XrSwapchain swapchain = nullptr;
             std::vector<uint32_t> images;
-            std::optional<uint32_t> acquired;  // a capture image acquired that the runtime hasn't made writable yet
+            std::optional<uint32_t> acquired;
             XrSwapchain blackSwapchain = nullptr;
             std::vector<uint32_t> blackImages;
             int width = 0, height = 0;
@@ -235,7 +225,7 @@ namespace BeatCam::XrCapture {
 
         bool Prepare(XrSession session, int width, int height) {
             if (session != out.session) {
-                // A new session (the old one ended) owns none of our objects; the old ones went with it.
+                // The old session's objects went with it.
                 out.session = session;
                 out.view = nullptr;
                 out.swapchain = nullptr;
@@ -253,7 +243,6 @@ namespace BeatCam::XrCapture {
             }
             if (!out.blackSwapchain) {
                 if (!CreateSwapchain(session, 2, 2, out.blackSwapchain, out.blackImages)) return false;
-                // Once per swapchain, whose first image the compositor has never had.
                 std::optional<uint32_t> acquired;
                 if (Draw(out.blackSwapchain, out.blackImages, {}, acquired, kInfiniteDuration) != Image::Drawn) {
                     xr.destroySwapchain(out.blackSwapchain);
@@ -276,9 +265,7 @@ namespace BeatCam::XrCapture {
             return true;
         }
 
-        // Draws the layers into the swapchain's next image and hands it to the compositor. Waiting: the
-        // runtime didn't make the image writable within timeout. It stays acquired in `acquired`, the
-        // next call waits for it again, and the compositor keeps the last image released.
+        // Waiting: the image stays in `acquired`, and the next call waits for it again.
         Image Draw(XrSwapchain swapchain, std::vector<uint32_t> const& images, std::vector<FrameLayer> const& layers,
                    std::optional<uint32_t>& acquired, int64_t timeout) {
             if (!acquired) {
@@ -344,15 +331,13 @@ namespace BeatCam::XrCapture {
         }
         if (!active) return EndFrame(session, info);
         if (!out.logged) LogFirstFrame(info);
-        // A new frame, or the last one if its image wasn't ready then (not while held: its cameras'
-        // textures may be gone).
+        // Not while held: its cameras' textures may be gone.
         if (fresh || (out.acquired && !held && session == out.session)) {
             if (fresh && !Prepare(session, width, height)) {
                 out.failed = true;
                 return EndFrame(session, info);
             }
-            // The game's frame never waits long for capture: meanwhile the quad shows the last finished
-            // image, or before there is one, the game's own layers go out.
+            // The game's frame must never wait long for capture.
             auto const image = Draw(out.swapchain, out.images, out.layers, out.acquired, kCaptureWaitNs);
             if (image == Image::Failed) {
                 out.failed = true;
@@ -360,11 +345,9 @@ namespace BeatCam::XrCapture {
             }
             if (image == Image::Drawn) out.hasImage = true;
         }
-        // Nothing to add: no image yet, or a held one from a session that has since ended.
         if (!out.hasImage || session != out.session) return EndFrame(session, info);
 
-        // Cover the recorder's whole frame: an output wider than it loses its sides, a narrower one
-        // its top and bottom, but the game's excluded view never shows around it.
+        // Covers the recorder's whole frame, so the game's excluded view never shows around it.
         float const halfWidth = out.portrait ? kRecorderHalfHeight : kRecorderHalfWidth;
         float const halfHeight = out.portrait ? kRecorderHalfWidth : kRecorderHalfHeight;
         float const scale = std::max(halfWidth, halfHeight * out.width / out.height) * 2 * kDistance * kMargin;
@@ -391,8 +374,7 @@ namespace BeatCam::XrCapture {
             out.saved[i] = {layer->next, layer->layerFlags};
             out.secure[i] = {kTypeSecureContent, layer->next, kSecureContentExclude};
             layer->next = &out.secure[i];
-            // The headset must not see BeatCam through the game's bottom layer. With premultiplied
-            // alpha, blending over nothing (black) looks the same as not blending.
+            // The headset must not see BeatCam through the game's bottom layer.
             if (i == 0) layer->layerFlags &= ~kBlendSourceAlpha;
             out.submit.push_back(layer);
         }
@@ -458,7 +440,7 @@ namespace BeatCam::XrCapture {
                 return false;
 
             uint64_t system = 0;
-            XrSystemGetInfo const systemInfo{kTypeSystemGetInfo, nullptr, 1};  // head-mounted display
+            XrSystemGetInfo const systemInfo{kTypeSystemGetInfo, nullptr, 1};
             XrSystemProperties properties{kTypeSystemProperties, nullptr};
             if (getSystem(instance, &systemInfo, &system) < 0 || getSystemProperties(instance, system, &properties) < 0 ||
                 properties.graphicsProperties.maxLayerCount == 0) {
@@ -484,7 +466,6 @@ namespace BeatCam::XrCapture {
             return true;
         }
 
-        // A failed install or frame gets one more try.
         void AllowRetry() {
             if (installFailed.exchange(false)) installRequested = false;
             RenderBridge::QueueCall([] {
@@ -493,9 +474,8 @@ namespace BeatCam::XrCapture {
             });
         }
 
-        // Meta's runtime treats hidden-from-capture layers as protected video, and stops the
-        // recorder and casting from capturing the game's audio. The sound is the player's own
-        // game, so set the app's policy back to AudioManager.ALLOW_CAPTURE_BY_ALL.
+        // Meta's runtime takes hidden-from-capture layers for protected video and stops the recorder and casting from
+        // capturing the game's audio. The sound is the player's own game, so this allows it again.
         void AllowAudioCapture() {
             constexpr jint kAllowCaptureByAll = 1;
             static jobject audio = nullptr;
@@ -533,13 +513,12 @@ namespace BeatCam::XrCapture {
 
     void Show(std::vector<FrameLayer> layers, int width, int height, bool portrait) {
         if (!installRequested.exchange(true)) {
-            // Unity's deviceModel, on the main thread, e.g. "Oculus Quest 3S".
             auto const model = static_cast<std::string>(UnityEngine::SystemInfo::get_deviceModel());
             if (model.find("Quest 3S") != std::string::npos) recorderCenterY = 0;
             INFO("Capture: placing BeatCam's frame for {} ({:.3f} below straight ahead)", model, -recorderCenterY.load());
             RenderBridge::QueueCall([] { installFailed = !TryInstall(); });
         }
-        // The runtime blocks it on the first frame it sees with our layers, a frame or two after this.
+        // The runtime blocks it only once it has seen a frame with our layers, so this keeps checking.
         static auto lastAudioCheck = std::chrono::steady_clock::time_point{};
         if (auto now = std::chrono::steady_clock::now(); installed && now - lastAudioCheck > std::chrono::milliseconds(250)) {
             lastAudioCheck = now;
@@ -571,12 +550,10 @@ namespace BeatCam::XrCapture {
     }
 
     float RefreshRate() {
-        // OVRPlugin's query behind OVRDisplay.displayFrequency; 0 is ovrpSuccess.
         static auto const get = [] {
             void* ovr = OpenLoaded("libOVRPlugin.so");
             return ovr ? reinterpret_cast<int (*)(float*)>(dlsym(ovr, "ovrp_GetSystemDisplayFrequency2")) : nullptr;
         }();
-        // Wanted every headset frame, but it hardly ever changes.
         static float hz = -1;
         static std::chrono::steady_clock::time_point nextQuery{};
         auto const now = std::chrono::steady_clock::now();

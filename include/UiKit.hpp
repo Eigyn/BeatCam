@@ -32,7 +32,6 @@
 #include "bsml/shared/BSML/Components/ExternalComponents.hpp"
 #include "bsml/shared/BSML/Components/ScrollView.hpp"
 
-// Layout helpers shared by the BeatCam settings and the movement script studio.
 namespace BeatCam::Ui {
     inline void Place(UnityEngine::RectTransform* rect, float x0, float y0, float x1, float y1) {
         rect->set_anchorMin(UnityEngine::Vector2(x0, y0));
@@ -62,7 +61,6 @@ namespace BeatCam::Ui {
         BSML::Lite::AddHoverHint(setting->get_gameObject(), text);
     }
 
-    // A name as typed on the keyboard, without the spaces around it.
     inline std::string Trim(StringW text) {
         if (!text) return {};
         auto const s = static_cast<std::string>(text);
@@ -112,7 +110,6 @@ namespace BeatCam::Ui {
         return layout->get_gameObject();
     }
 
-    // Fills a panel, or is one 8-unit row of a vertical group.
     inline UnityEngine::GameObject* Row(UnityEngine::Transform* parent) {
         auto row = BSML::Lite::CreateHorizontalLayoutGroup(parent);
         if (auto fitter = row->GetComponent<UnityEngine::UI::ContentSizeFitter*>()) fitter->set_enabled(false);
@@ -155,7 +152,6 @@ namespace BeatCam::Ui {
         return list;
     }
 
-    // byText: a cell's width follows its label's length, for labels too long for an equal share.
     inline void FitCells(HMUI::TextSegmentedControl* control, UnityEngine::Vector2 size, float fontSize = 0, bool byText = false) {
         auto rect = control->get_transform().cast<UnityEngine::RectTransform>();
         if (auto fitter = rect->GetComponent<UnityEngine::UI::ContentSizeFitter*>()) fitter->set_enabled(false);
@@ -173,7 +169,7 @@ namespace BeatCam::Ui {
         float const available = size.x - pad->get_horizontal() - layout->get_spacing() * (cells.size() - 1);
         auto share = [byText](HMUI::SegmentedControlCell* cell) {
             auto const text = byText ? il2cpp_utils::try_cast<HMUI::TextSegmentedControlCell>(cell) : std::nullopt;
-            return text ? float(static_cast<std::string>((*text)->get_text()).size() + 6) : 1.0f;  // 6 for the space around it
+            return text ? float(static_cast<std::string>((*text)->get_text()).size() + 6) : 1.0f;
         };
         float total = 0;
         for (auto cell : cells) total += share(cell.ptr());
@@ -188,7 +184,7 @@ namespace BeatCam::Ui {
         }
     }
 
-    inline constexpr float kSubTabRaise = 2.5f;  // above the top of their page
+    inline constexpr float kSubTabRaise = 2.5f;
 
     inline void SubTabBar(UnityEngine::RectTransform* parent, std::vector<std::string_view> names, float height, int selected,
                           std::function<void(int)> onSelect, bool byText = false) {

@@ -1,4 +1,3 @@
-# Pushes the built mod to the connected Quest and restarts Beat Saber.
 # Set $env:ADB if adb is not on PATH.
 Param([Switch]$useDebug)
 

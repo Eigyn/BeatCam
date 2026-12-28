@@ -34,7 +34,6 @@ namespace BeatCam {
             return rect;
         }
 
-        // area: as fractions of the parent.
         void Anchor(RectTransform* rect, Rect area) {
             rect->set_anchorMin(Vector2(area.m_XMin, area.m_YMin));
             rect->set_anchorMax(Vector2(area.m_XMin + area.m_Width, area.m_YMin + area.m_Height));
@@ -42,8 +41,6 @@ namespace BeatCam {
             rect->set_offsetMax(Vector2(0, 0));
         }
 
-        // Where the part of a layer inside a width x height frame goes (as fractions of the frame), and
-        // which part of its texture that is. Nothing when none of it is inside.
         std::optional<std::pair<Rect, Rect>> Placement(FrameLayer const& r, int width, int height) {
             float const x0 = std::clamp(float(r.x), 0.0f, float(width));
             float const y0 = std::clamp(float(r.y), 0.0f, float(height));
@@ -66,17 +63,16 @@ namespace BeatCam {
             return rect;
         }
 
-        // A thin line along each edge of area, just outside or inside it.
         void AddFrame(Transform* area, Color color = Color(1, 1, 1, .5f), bool inside = false) {
-            constexpr float t = .4f;  // canvas units
+            constexpr float t = .4f;
             struct Edge {
                 Vector2 anchorMin, anchorMax, offsetMin, offsetMax;
             };
             Edge const outer[]{
-                {Vector2(0, 1), Vector2(1, 1), Vector2(-t, 0), Vector2(t, t)},    // top
-                {Vector2(0, 0), Vector2(1, 0), Vector2(-t, -t), Vector2(t, 0)},   // bottom
-                {Vector2(0, 0), Vector2(0, 1), Vector2(-t, 0), Vector2(0, 0)},    // left
-                {Vector2(1, 0), Vector2(1, 1), Vector2(0, 0), Vector2(t, 0)},     // right
+                {Vector2(0, 1), Vector2(1, 1), Vector2(-t, 0), Vector2(t, t)},   // top
+                {Vector2(0, 0), Vector2(1, 0), Vector2(-t, -t), Vector2(t, 0)},  // bottom
+                {Vector2(0, 0), Vector2(0, 1), Vector2(-t, 0), Vector2(0, 0)},   // left
+                {Vector2(1, 0), Vector2(1, 1), Vector2(0, 0), Vector2(t, 0)},    // right
             };
             Edge const inner[]{
                 {Vector2(0, 1), Vector2(1, 1), Vector2(0, -t), Vector2(0, 0)},
@@ -116,8 +112,7 @@ namespace BeatCam {
             auto rect = NewRect("BeatCam Preview Camera", frame);
             Anchor(rect, area);
             AddFrame(rect, Color(1, 1, 1, 1), true);
-            // Flat text: the menu's curved text bends onto the panel's surface, which drops the
-            // preview's pull toward the viewer and leaves the label far from its outline.
+            // Flat text: the menu's curved text bends onto the panel, far from its outline.
             auto labelRect = NewRect("BeatCam Preview Camera Name", rect);
             labelRect->set_anchorMin(Vector2(0, 0));
             labelRect->set_anchorMax(Vector2(1, 1));
@@ -140,8 +135,7 @@ namespace BeatCam {
         screen = rect->get_gameObject();
         if (parent) {
             Anchor(rect, Rect(0, 0, 1, 1));
-            // On a menu screen the screen's canvas layer decides who sees it (a nested canvas of its
-            // own did not draw), so this preview shows in recordings whenever UI does.
+            // A nested canvas of its own did not draw on a menu screen.
         } else {
             screen->AddComponent<Canvas*>()->set_renderMode(RenderMode::WorldSpace);
         }
@@ -164,7 +158,7 @@ namespace BeatCam {
     void PreviewScreen::FaceViewer(Vector3 viewer) {
         auto transform = screen->get_transform();
         auto const position = transform->get_position();
-        // The front of a Unity canvas faces its local negative Z axis.
+        // A canvas faces its local negative Z.
         Vector3 const away(position.x - viewer.x, 0, position.z - viewer.z);
         if (away.x * away.x + away.z * away.z > .01f)
             transform->set_rotation(PoseMath::LookRotation<Quaternion>(away));
@@ -174,7 +168,6 @@ namespace BeatCam {
         auto transform = screen->get_transform();
         float const scale = transform->get_lossyScale().x;
         if (scale <= 0) return;
-        // A canvas faces its local negative Z; its units are scaled down from meters.
         auto position = transform->get_localPosition();
         position.z = -meters / scale;
         transform->set_localPosition(position);
@@ -204,7 +197,6 @@ namespace BeatCam {
         ClearImages();
         frameWidth = width;
         frameHeight = height;
-        // The output's shape inside the screen, which on a menu panel has another shape.
         auto parent = NewRect("BeatCam Preview Frame", screen->get_transform());
         frame = parent;
         auto aspect = parent->get_gameObject()->AddComponent<UI::AspectRatioFitter*>();
@@ -220,7 +212,6 @@ namespace BeatCam {
             auto picture = AddImage(parent, layer.texture, Color(1, 1, 1, 1), place->first, place->second);
             if (!layer.name.empty()) outlined.emplace_back(place->first, &layer, picture);
         }
-        // Over every picture, so a covered camera still shows where it sits.
         for (auto const& [area, layer, picture] : outlined)
             named.try_emplace(layer->name, Placed{picture, AddCameraOutline(parent, area, layer->name, showNames)});
         PaintOutlines();

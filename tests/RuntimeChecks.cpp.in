@@ -56,7 +56,7 @@ namespace AudioChecks {
         int64_t audioFramesPushed = 0, audioFramesQueued = 0, gapFloor = INT64_MAX, gapWindowUs = 0, elapsedNs = 1000;
         std::vector<int16_t> audioQueue, audioLocal;
         std::vector<std::pair<size_t, int64_t>> silenceQueue, silenceLocal;
-        std::vector<float> microphoneQueue, gameDelayLine = std::vector<float>(24001 * 2);  // as Start makes it at 48 kHz
+        std::vector<float> microphoneQueue, gameDelayLine = std::vector<float>(24001 * 2);
         size_t delayWrite = 0, delayFrames = 0;
         AMediaCodec* audio = nullptr;
         bool audioInputEnded = false;
@@ -109,7 +109,6 @@ namespace AudioChecks {
         payload.Write(payload.videoTrack, storage + 4, {4, 4, 0, 0});
         assert(muxed == "ABCD");
 
-        // The microphone turned off mid-recording: the voice still waiting goes, and none is mixed in.
         Recording off;
         off.clockStarted = true;
         off.PushMicrophone(&voice, 1);
@@ -120,9 +119,6 @@ namespace AudioChecks {
         assert(off.audioQueue == std::vector<int16_t>({0, 0}));
         microphoneVolume = 1;
 
-        // 100 ms of missing callbacks come back as silence a quarter second later, written by the
-        // worker, so the audio stays on the video's clock, and the voice heard meanwhile is dropped
-        // with it, so the voice does too.
         Recording gaps;
         gaps.clockStarted = true;
         std::vector<float> tone(480 * 2, .5f), speech(480, .25f);
@@ -138,7 +134,6 @@ namespace AudioChecks {
         gaps.FeedAudio(false);
         assert(queuedSamples == 210 * 960 && zeroSamples == 9600 && gaps.audioFramesQueued == 210 * 480 && gaps.audioLocal.empty());
 
-        // The game audio waits out the latency: a longer wait starts with silence, a shorter one skips ahead.
         Recording held;
         held.clockStarted = true;
         auto mix = [&](std::vector<float> in) {
@@ -167,7 +162,7 @@ namespace BeatCam { struct FrameLayer { uint32_t texture; int x, y, width, heigh
         Image drawn = Image::Drawn;
         int draws = 0;
         Image Draw(XrSwapchain, std::vector<uint32_t> const&, std::vector<FrameLayer> const&, std::optional<uint32_t>& acquired, int64_t timeout) {
-            assert(timeout <= 10'000'000);  // the game's frame never waits on capture for long
+            assert(timeout <= 10'000'000);
             draws++;
             if (drawn == Image::Waiting) acquired = 0;
             else acquired.reset();
@@ -218,9 +213,6 @@ namespace BeatCam { struct FrameLayer { uint32_t texture; int x, y, width, heigh
         frame.layerCount = 1; frame.layers = single;
         assert(HookedEndFrame(out.session, &frame) == 0 && seenCount == 1);
 
-        // A capture image the runtime is slow to hand over doesn't hold up the game's frame: before the
-        // first finished image the game's own layers go out, after it the last finished one stays up,
-        // and the image is waited for again on the next frames, except while held.
         reset();
         out.hasImage = false;
         projection.type = kTypeLayerProjection;

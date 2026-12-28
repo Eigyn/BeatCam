@@ -17,15 +17,13 @@ namespace BeatCam {
             return text;
         }
 
-        // By its top-level "Movements" list. The word elsewhere, such as in a Camera2 script's note, doesn't count.
         bool IsCameraPlus(Value const& doc) {
             return std::any_of(doc.MemberBegin(), doc.MemberEnd(), [](auto const& member) {
                 return Lower(std::string(member.name.GetString(), member.name.GetStringLength())) == "movements";
             });
         }
 
-        // NaN and infinity (strings like "NaN", or numbers too big for a float) read as missing,
-        // so they never reach a camera's transform.
+        // NaN and infinity ("NaN" strings, numbers too big for a float) read as missing, so no camera gets them.
         float Num(Value const& obj, char const* key, float fallback = 0) {
             auto it = obj.FindMember(key);
             if (it == obj.MemberEnd()) return fallback;
@@ -52,7 +50,6 @@ namespace BeatCam {
             out[2] = Num(it->value, "z");
         }
 
-        // BeatCam's own key in Camera2's format: CameraPlus's ActiveInPauseMenu, kept when such a script is saved.
         constexpr char const* kActiveInPause = "activeInPauseMenu";
 
         void ParseCamera2(Value const& doc, MovementScript& s) {
@@ -76,7 +73,7 @@ namespace BeatCam {
             }
         }
 
-        // Keys are lowercase here: Camera2 lowercases the whole CameraPlus file before reading it.
+        // Keys are lowercase here, as Camera2 lowercases the whole CameraPlus file.
         void ParseCameraPlus(Value const& doc, MovementScript& s) {
             s.activeInPause = Flag(doc, "activeinpausemenu", false);
             s.syncToSong = !s.activeInPause;
@@ -132,7 +129,6 @@ namespace BeatCam {
         if (original) doc.Parse(original->c_str());
         if (doc.HasParseError() || !doc.IsObject() || IsCameraPlus(doc)) doc.SetObject();
         auto& a = doc.GetAllocator();
-        // Four decimals: floats written as doubles would otherwise carry their binary noise into the file.
         auto number = [](float v) { return rapidjson::Value(std::round(double(v) * 1e4) / 1e4); };
         auto vec = [&](float const (&v)[3]) {
             rapidjson::Value out(rapidjson::kObjectType);
@@ -162,7 +158,6 @@ namespace BeatCam {
 
     MovementScript DefaultMovementScript() {
         MovementScript s;
-        // Behind the player on each side, 1.8 m up, looking past them at a point 2 m down the track.
         MovementFrame left{{-1.5f, 1.8f, -2.5f}, {4.8f, 18.4f, 0}};
         MovementFrame right{{1.5f, 1.8f, -2.5f}, {4.8f, 341.6f, 0}};
         right.duration = 5;

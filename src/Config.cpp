@@ -17,7 +17,7 @@ namespace BeatCam {
     namespace {
         std::string ConfigPath() { return DataDir() + "BeatCam.json"; }
 
-        // doc: the file as ReadConfig left it, so keys BeatCam doesn't know stay.
+        // doc: as ReadConfig left it, so keys BeatCam doesn't know stay.
         bool SaveConfig(rapidjson::Document& doc, Config const& c) {
             if (!doc.IsObject()) return false;
             auto& a = doc.GetAllocator();
@@ -57,7 +57,6 @@ namespace BeatCam {
 
             doc.Parse(text->data(), text->size());
             if (doc.HasParseError() || !doc.IsObject()) {
-                // Keep the user's file for inspection instead of overwriting it.
                 auto backup = path + ".corrupted";
                 for (int i = 1; fs::exists(backup, ec) && !ec; ++i) backup = path + ".corrupted." + std::to_string(i);
                 if (!ec) fs::rename(path, backup, ec);
@@ -88,7 +87,6 @@ namespace BeatCam {
             if (auto dir = JsonFile::Member(doc, "outputDir"); dir && dir->IsString()) c.outputDir = dir->GetString();
             c.avatar = ReadAvatar(doc);
 
-            // The canvas is always one of the presets; an older size becomes the closest one.
             auto const& canvas = CanvasLayout::Nearest(c.height);
             c.width = canvas.width;
             c.height = canvas.height;

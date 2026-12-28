@@ -1,4 +1,3 @@
-# Builds libbeatcam.so (stripped in build/, unstripped in build/debug/).
 Param([Switch]$clean)
 
 Set-Location "$PSScriptRoot/.."

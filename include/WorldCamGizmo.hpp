@@ -7,15 +7,13 @@
 #include "UnityEngine/Transform.hpp"
 
 namespace BeatCam {
-    // In the game's glowing shader, unlit (alpha 0: no bloom). Null if the shader is missing.
+    // An alpha of 0 means no bloom. Null if the shader is missing.
     UnityEngine::Material* GlowingMaterial(UnityEngine::Color color);
 
-    // A grabbable camera model in the world, on BeatCam's HMD-only layer.
     class WorldCamGizmo {
        public:
         enum class Change { Idle, Moving, Released };
 
-        // The left and right controllers, read once a frame for every handle.
         struct Hands {
             struct {
                 bool valid = false;
@@ -41,8 +39,8 @@ namespace BeatCam {
         void Highlight(bool on);
 
         SafePtrUnity<UnityEngine::Transform> root;
-        SafePtrUnity<UnityEngine::Renderer> body[2];  // the parts that change color
-        UnityEngine::Pose current;                    // root's: nothing else moves it
+        SafePtrUnity<UnityEngine::Renderer> body[2];
+        UnityEngine::Pose current;
         bool armed[2]{};
         int grabbed = -1;
         bool highlighted = false;

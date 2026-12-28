@@ -3,7 +3,7 @@
 #include <cstdint>
 
 namespace BeatCam {
-    // Wall time since Start minus the time spent paused. Not thread-safe.
+    // Not thread-safe.
     struct MediaClock {
         int64_t startNs = 0;
         int64_t pausedTotalNs = 0;

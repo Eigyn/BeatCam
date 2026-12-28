@@ -1,4 +1,3 @@
-# Builds the logic tests as an Android executable and runs them on the connected Quest.
 # Set $env:ADB if adb is not on PATH.
 Set-Location "$PSScriptRoot/.."
 $adb = $env:ADB ?? 'adb'

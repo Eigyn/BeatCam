@@ -2,13 +2,11 @@
 
 // Plain C++ (no il2cpp), so the tests build it too.
 namespace BeatCam {
-    // When the cameras draw. A draw counts half a headset frame early, so when the refresh rate is
-    // a multiple of the frame rate every Nth headset frame draws, evenly (timing jitter can't make
-    // it slip a frame), and when the game falls behind the refresh rate, time still brings the frames.
+    // A draw counts half a headset frame early, so timing jitter can't make it slip a frame.
     struct FramePacer {
         float accumulator = 0, sinceDraw = 0;
 
-        // hz: 0 if unknown. Returns the time since the last draw, or a negative value to not draw now.
+        // hz: 0 if unknown. Negative: don't draw now.
         float Step(int fps, float dt, float hz) {
             sinceDraw += dt;
             accumulator += dt;
@@ -16,7 +14,7 @@ namespace BeatCam {
             float const early = hz > 0 ? .5f / hz : 0;
             if (accumulator < interval - early) return -1;
             accumulator -= interval;
-            if (accumulator > interval) accumulator = 0;  // after a stall, start over instead of drawing a burst
+            if (accumulator > interval) accumulator = 0;
             float const step = sinceDraw;
             sinceDraw = 0;
             return step;

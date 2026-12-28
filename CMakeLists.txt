@@ -10,7 +10,6 @@ string(JSON MOD_VERSION GET "${package_config}" info version)
 cmake_minimum_required(VERSION 3.22)
 project(${COMPILE_ID})
 
-# Matches the Beat Saber 1.40.8 libraries (bs-cordl 4008, beatsaber-hook 6).
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED TRUE)
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
@@ -21,7 +20,6 @@ add_link_options(-Wl,--exclude-libs,ALL)
 add_compile_options(-frtti -fPIE -fPIC -fexceptions -fdeclspec -fvisibility=hidden -Wno-c23-extensions -Wno-vla-cxx-extension)
 add_compile_definitions(VERSION="${MOD_VERSION}" MOD_ID="${MOD_ID}")
 
-# Trim the source folder from paper log locations.
 string(LENGTH "${CMAKE_CURRENT_SOURCE_DIR}/" FOLDER_LENGTH)
 add_compile_definitions(PAPER_ROOT_FOLDER_LENGTH=${FOLDER_LENGTH})
 
@@ -46,7 +44,6 @@ add_custom_command(
     COMMENT "Create stripped and debug libraries"
 )
 
-# Plain C++ logic tests, run on the Quest with scripts/test.ps1.
 add_executable(beatcam-tests EXCLUDE_FROM_ALL tests/CoreTests.cpp src/AvatarSettings.cpp src/CameraConfig.cpp src/Scenes.cpp src/MovementScript.cpp)
 target_include_directories(beatcam-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${EXTERN_DIR}/includes)
 target_link_options(beatcam-tests PRIVATE -static-libstdc++)

@@ -111,7 +111,6 @@ namespace BeatCam::Settings {
             return {};
         }
 
-        // Camera2's Replay, multiplayer and modmap scenes are not detected yet.
         struct SceneOption {
             char const* label;
             SceneType type;
@@ -146,7 +145,7 @@ namespace BeatCam::Settings {
         struct Axis {
             char const* label;
             Range SmoothFollow::* range;
-            float reach;  // the slider runs from -reach to reach; either end means no limit
+            float reach;
             float step;
         };
         constexpr Axis kAxes[]{
@@ -162,7 +161,6 @@ namespace BeatCam::Settings {
                 auto rect = segmented->get_rect();
                 if (rect.get_width() < 30 || rect.get_height() < 3) continue;
                 size = Vector2(rect.get_width(), rect.get_height());
-                // Prefer the instantiated Quest settings screen over other platforms' prefabs.
                 if (view->get_gameObject()->get_scene().IsValid()) return size;
             }
             return size.x > 0 ? size : Vector2(100, 8);
@@ -187,7 +185,6 @@ namespace BeatCam::Settings {
         }
     }
 
-    // Three screens: the camera preview on the left, the pages in the center and the camera list on the right.
     struct Menu {
         Transform* center;
         SafePtrUnity<HMUI::ViewController> cameraListView;
@@ -196,19 +193,16 @@ namespace BeatCam::Settings {
         SafePtrUnity<BSML::TabSelector> tabs;
         SafePtrUnity<GameObject> centerContent, cameraListPanel, previewPanel;
         SafePtrUnity<HMUI::CurvedTextMeshPro> statusText, layerText;
-        bool displayRevealed = false;  // Move Display shows the Display sub tab from then on
+        bool displayRevealed = false;
         PreviewMode previewMode = PreviewMode::All;
-        std::array<SafePtrUnity<BSML::SliderSetting>, 4> displayControls;  // x, y, width and height
-        // Seconds until the menu output catches up with camera edits, or below 0 for none: several edits in a
-        // row rebuild it once.
+        std::array<SafePtrUnity<BSML::SliderSetting>, 4> displayControls;
         float outputSync = -1;
-        bool refreshingDisplay = false;  // RefreshDisplay is setting the sliders
-        // A slider drag takes effect at once but is saved only when it settles: writing the file and redoing
-        // textures and previews at every step would stutter. Either the selected camera's area or a volume.
+        bool refreshingDisplay = false;
+        // Saved only once a drag settles: writing the file and redoing textures at every step would stutter.
         std::optional<CanvasLayout::Area> dragArea;
         int Config::* dragVolume = nullptr;
         int dragPercent = 0;
-        float dragSettle = 0;  // seconds left
+        float dragSettle = 0;
         struct Grab {
             CanvasLayout::Grip grip;
             CanvasLayout::Area from;
@@ -227,7 +221,7 @@ namespace BeatCam::Settings {
         std::array<int, 5> subTab{};
         std::string selected;
         bool active = false;
-        bool rebuild = true;  // the center page
+        bool rebuild = true;
         bool rebuildList = true;
         bool rebuildPreview = true;
         bool previewOpen = false;
@@ -247,8 +241,7 @@ namespace BeatCam::Settings {
 
         void Refresh() {
             config = LoadConfig();
-            auto const before = std::exchange(setup, {LoadCameras(), LoadScenes()});  // only songs play the scripts
-            // Camera files added or removed outside the menu: the list's rows would pick by old positions.
+            auto const before = std::exchange(setup, {LoadCameras(), LoadScenes()});
             if (!std::ranges::equal(before.cameras, setup.cameras, {}, &CameraConfig::name, &CameraConfig::name))
                 rebuildList = rebuildPreview = true;
             history.Prune([this](std::string const& name) { return std::ranges::contains(setup.cameras, name, &CameraConfig::name); });
@@ -292,7 +285,6 @@ namespace BeatCam::Settings {
             if (flow) flow->SetTitle(camera ? "BeatCam - " + camera->name : "BeatCam", HMUI::ViewController::AnimationType::None);
         }
 
-        // X and Y end where the camera meets the far edge. False when the sliders aren't built.
         bool RefreshDisplay() {
             auto camera = CurrentCamera();
             if (!camera || !std::ranges::all_of(displayControls, [](auto const& c) { return bool(c); })) return false;
@@ -330,7 +322,7 @@ namespace BeatCam::Settings {
             rebuild = true;
         }
 
-        // Once a drag settles, and before anything else changes or reloads what it edits.
+        // Call before anything else changes or reloads what a drag edits.
         void SaveDrag() {
             grab.reset();
             if (auto const volume = std::exchange(dragVolume, nullptr))
@@ -448,7 +440,6 @@ namespace BeatCam::Settings {
             SyncOutputNow();
         }
 
-        // moved: only the camera's area position or layer changed, so the output keeps its textures.
         bool ChangeCamera(std::function<void(CameraConfig&)> const& change, bool moved = false) {
             auto camera = UpdateCamera(selected, change);
             if (!camera) {
@@ -460,14 +451,12 @@ namespace BeatCam::Settings {
             auto it = std::ranges::find(setup.cameras, selected, &CameraConfig::name);
             if (it != setup.cameras.end()) *it = *camera;
             UpdateCameraPreview(Monitored(*camera));
-            // Recordings and streams show the output even with the preview hidden.
             bool const inOutput = std::ranges::contains(CamerasFor(setup, {SceneType::Menu}), selected, &CameraConfig::name);
             if (inOutput && (!moved || !MoveMenuOutputCamera(*camera))) outputSync = .25f;
             Report("");
             return true;
         }
 
-        // A running recording follows, also a source turned on or off.
         static void ApplyVolumes(Config const& c) {
             Recording::SetVolumes(c.audio ? c.gameVolume / 100.0f : 0, c.microphone ? c.microphoneVolume / 100.0f : 0);
         }
@@ -494,7 +483,6 @@ namespace BeatCam::Settings {
             bool const resized = config.width != edited->width || config.height != edited->height || config.fps != edited->fps ||
                                  config.portrait != edited->portrait;
             bool const sync = resized || config.preview != edited->preview;
-            // A running video keeps its size and frame rate, so it ends here and a new one can start.
             bool const saved = resized && ManualRecordingActive();
             if (saved) StopManualRecording();
             config = *edited;
@@ -703,7 +691,6 @@ namespace BeatCam::Settings {
                 auto icon = Panel(zoom->get_transform(), .5f, .5f, .5f, .5f);
                 icon->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_ignoreLayout(true);
                 icon->set_sizeDelta(Vector2(5.5f, 5.5f));
-                // Match the curved button surface. A flat RawImage drifts away on the side panel.
                 auto image = BSML::Lite::CreateImage(icon, Icons::Magnifier(magnified));
                 Place(image->get_rectTransform().ptr(), 0, 0, 1, 1);
                 image->set_raycastTarget(false);
@@ -756,7 +743,6 @@ namespace BeatCam::Settings {
             ShowTitle();
         }
 
-        // On this menu's screen, or on the avatar menu's while that is open. Returns the panel it is in.
         GameObject* OpenPreview(Transform* screen) {
             auto root = Panel(screen, -.06f, .03f, 1.06f, .97f);
             if (auto camera = CurrentCamera(); camera && previewMode != PreviewMode::All)
@@ -765,14 +751,13 @@ namespace BeatCam::Settings {
             return root->get_gameObject();
         }
 
-        // There is only one preview, so a menu closes it only while it is its own.
         void ClosePreview() {
             if (std::exchange(previewOpen, false)) CloseCameraPreview();
             if (editor) editor->Follow(nullptr);
         }
 
         void OpenAvatarSettings() {
-            if (flow->get_isInTransition() || flow->get_childFlowCoordinator()) return;  // pressed again while it opens
+            if (flow->get_isInTransition() || flow->get_childFlowCoordinator()) return;
             StopMoving();
             ClosePreview();
             if (AvatarMenu::Open(flow.ptr(), [this, owner = flow](Transform* screen) -> GameObject* {
@@ -801,7 +786,6 @@ namespace BeatCam::Settings {
                         bool clamped = false;
                         ChangeCamera([&](CameraConfig& c) {
                             auto& r = c.smoothFollow.*axis.range;
-                            // Keep min <= max; the follow code clamps between them.
                             if (isMin) r.min = std::min(bound, r.max);
                             else r.max = std::max(bound, r.min);
                             clamped = (isMin ? r.min : r.max) != bound;
@@ -819,7 +803,6 @@ namespace BeatCam::Settings {
         }
 
         void CameraPage(GameObject* rows) {
-            // It is for all cameras, so it is there without one too.
             if (CameraTab(subTab[int(Page::Cameras)]) == CameraTab::Visibility)
                 RowButton(rows, "Avatar Settings",
                           "Wear your Beat Saber avatar, and choose which parts of it the headset and the cameras show.",
@@ -855,14 +838,14 @@ namespace BeatCam::Settings {
                            firstPerson ? 0 : attached ? 2 : 1, [this, attached](size_t i) {
                         if (i > 1) return;
                         if (ChangeCamera([i](CameraConfig& c) { c.type = i == 0 ? CameraType::FirstPerson : CameraType::Positionable; }) && attached)
-                            rebuild = true;  // without the Attached option
+                            rebuild = true;
                     });
                     number("Field of view", "How wide the camera sees, in degrees. Orthographic cameras use it as the view size.",
                            camera->fov, 1, 1, 179, [](auto& c, auto v) { c.fov = v; });
                     toggle("Orthographic", "Flat view without perspective: far objects don't get smaller.",
                            camera->orthographic, [](auto& c, auto v) { c.orthographic = v; });
                     number("Near clip (m)", "Anything closer than this is not drawn. 0 or less uses the game's own value.",
-                           camera->nearZ, .05f, -1, std::max(.05f, std::min(20.0f, camera->farZ - .05f)),  // stays before the far clip
+                           camera->nearZ, .05f, -1, std::max(.05f, std::min(20.0f, camera->farZ - .05f)),
                            [](auto& c, auto v) { c.nearZ = v; });
                     static constexpr float distances[]{100, 250, 500, 5000};
                     std::vector<std::string> farNames{"100", "250", "500", "5000"};
@@ -890,7 +873,7 @@ namespace BeatCam::Settings {
                                 if (ChangeCamera([pose](CameraConfig& c) { SavePose(c, pose); })) Report("Camera pose saved.");
                                 if (page == Page::Cameras && CameraTab(subTab[int(Page::Cameras)]) == CameraTab::Placement) rebuild = true;
                             });
-                            rebuild = true;  // relabel the button
+                            rebuild = true;
                         });
                     }
                     char const* positions[]{"Position X (m)", "Position Y (m)", "Position Z (m)"};
@@ -920,7 +903,6 @@ namespace BeatCam::Settings {
                         {"Width", "Width of this camera's picture. 1 is the full canvas."},
                         {"Height", "Height of this camera's picture. 1 is the full canvas."}};
                     for (int i = 0; i < 4; ++i) {
-                        // 0 to 1 in hundredths; RefreshDisplay sets where X and Y end.
                         auto setting = BSML::Lite::CreateSliderSetting(rows, controls[i].label, .01f, 0, 0, 1, .5f, true, {0, 0}, [this, i](float v) {
                             auto camera = CurrentCamera();
                             if (refreshingDisplay || !camera) return;
@@ -928,7 +910,6 @@ namespace BeatCam::Settings {
                             DragTo(i >= 2 ? CanvasLayout::Resize(a, i == 2 ? v : a.width, i == 3 ? v : a.height)
                                           : CanvasLayout::Move(a, i == 0 ? v : a.x, i == 1 ? v : a.y));
                             dragSettle = .25f;
-                            // A size moves where X and Y end, and a value past an edge snaps back.
                             if (i >= 2 || (i == 0 ? dragArea->x : dragArea->y) != v) RefreshDisplay();
                         });
                         Hint(setting, controls[i].hint);
@@ -956,7 +937,6 @@ namespace BeatCam::Settings {
                            [](auto& c, auto v) { c.visible.everythingElse = v; });
                     break;
                 case CameraTab::Smoothing:
-                    // Only the settings the camera's type uses (see UpdateView).
                     if (camera->type == CameraType::Positionable) {
                         toggle("Follow 360° levels", "On 360° and 90° levels, turn the camera along with the track.",
                                camera->follow360.enabled, [](auto& c, auto v) { c.follow360.enabled = v; });
@@ -977,14 +957,13 @@ namespace BeatCam::Settings {
             }
         }
 
-        // The page is not rebuilt, so the toggle keeps its animation.
         void SceneToggle(GameObject* rows, std::string const& label, std::string const& hint, bool custom,
                          std::string const& key, bool assigned) {
             Hint(BSML::Lite::CreateToggle(rows, label, assigned, [this, custom, key](bool value) {
                 if (SetSceneCamera(custom, key, selected, value)) {
                     Report("");
                     setup.scenes = LoadScenes();
-                    if (key == (custom ? SelectedCustomScene() : "Menu")) SyncOutputNow();  // a scene the menu output shows
+                    if (key == (custom ? SelectedCustomScene() : "Menu")) SyncOutputNow();
                 } else {
                     Report("Scene assignment could not be saved.");
                     Refresh();
@@ -1063,7 +1042,6 @@ namespace BeatCam::Settings {
                    std::move(frameRates), rate, [this, rates](size_t i) {
                 if (i < rates.size()) ChangeOutput([fps = rates[i]](Config& c) { c.fps = fps; }, true);
             });
-            // Frames are evenly spaced only when the headset draws a whole number of its frames per video frame.
             if (int const hz = int(std::lround(XrCapture::RefreshRate())); hz > 0 && hz % config.fps != 0)
                 RowText(rows, std::format("Your headset runs at {} Hz, so {} FPS will be slightly uneven. {}", hz, config.fps,
                                           config.fps == 60 ? "120 Hz makes 60 FPS smooth." : "90 or 120 Hz makes 30 FPS smooth."));
@@ -1078,7 +1056,6 @@ namespace BeatCam::Settings {
             if (config.portrait)
                 RowText(rows, "Portrait shows about a third of the canvas, so 1440p looks sharpest.");
             auto reset = BSML::Lite::CreateUIButton(rows, "Reset all settings to default", [this] { ResetAll(); });
-            // BSML buttons are 30 wide, which cuts this label off.
             reset->GetComponent<UI::LayoutElement*>()->set_preferredWidth(56);
             Hint(reset, "Every BeatCam setting back to a fresh install: one Main camera, the default scenes and recording "
                         "settings. Movement scripts stay.");
@@ -1089,7 +1066,7 @@ namespace BeatCam::Settings {
                 StopMoving();
                 if (ManualRecordingActive()) StopManualRecording();
                 bool const ok = ResetConfig() & ResetCameraSetup();  // both, even if one fails
-                selected.clear();  // Refresh selects the default camera
+                selected.clear();
                 history = {};
                 RefreshAll();
                 Report(ok ? "All settings were reset to default." : "Some settings could not be reset. See BeatCam.log.");
@@ -1099,8 +1076,7 @@ namespace BeatCam::Settings {
 
         void RecordingPage(GameObject* rows) {
             bool const recording = ManualRecordingActive();
-            // The button does what its label says: one that reads Stop never starts a recording that ended on
-            // its own (an encoder error) since the page was built. "PlayButton" is the game's blue button.
+            // One that reads Stop never starts a recording, even if its own ended early (an encoder error).
             auto record = BSML::Lite::CreateUIButton(rows, recording ? "Stop Recording" : "Start Recording", "PlayButton", [this, recording] {
                 SaveDrag();  // a new recording reads its volumes from the file
                 if (recording) {
@@ -1116,7 +1092,7 @@ namespace BeatCam::Settings {
                     Report(StartManualRecording() ? "Recording. It keeps going through songs and menus until you stop it here."
                                                   : "The recording could not start.");
                 }
-                rebuild = true;  // relabel the button
+                rebuild = true;
             });
             record->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_preferredHeight(8);
             Hint(record, recording ? "Finish and save the video."
@@ -1167,7 +1143,6 @@ namespace BeatCam::Settings {
         }
 
         void ScriptsPage(GameObject* rows) {
-            // A spacer brings the button to the middle of the page.
             Panel(rows->get_transform(), 0, 0, 1, 1)->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_preferredHeight(20);
             auto enter = BSML::Lite::CreateUIButton(rows, "Enter Movement Script Studio", "PlayButton", [this] {
                 StopMoving();

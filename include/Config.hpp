@@ -9,18 +9,17 @@
 namespace BeatCam {
     enum class PreviewVisibility { Hidden, Menus, MenusAndSongs };
 
-    // BeatCam.json. Read fresh at every song start, so it can be edited over adb between songs.
     struct Config {
         bool enabled = false;  // record every song
-        bool renderEnabled = true;  // only in the file. false: songs aren't recorded, like enabled
+        bool renderEnabled = true;  // only in the file
         bool audio = true;
-        bool microphone = false;     // needs the game patched with microphone access
-        int gameVolume = 100;        // percent, 0..100
-        int microphoneVolume = 200;  // percent, 0..400: the headset mic records much quieter than the game
+        bool microphone = false;
+        int gameVolume = 100;
+        int microphoneVolume = 200;  // percent, up to 400: the headset mic records much quieter than the game
         PreviewVisibility preview = PreviewVisibility::Hidden;
         bool cameraNames = true;
-        bool portrait = false;  // the previews mark the canvas's middle 9:16, and BeatCam's videos are that part alone
-        int width = 1280;       // the canvas, one of CanvasLayout::kSizes
+        bool portrait = false;
+        int width = 1280;
         int height = 720;
         int fps = 30;
         int bitrate = 8'000'000;

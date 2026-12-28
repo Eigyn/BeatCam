@@ -1,7 +1,5 @@
-# Runs after `qpm qmod zip` (which regenerates mod.json) and rewrites the manifest inside the .qmod.
-# The build pins each library to the 1.40.8 core-mod version, the oldest any setup has. Players often
-# have newer compatible releases, and an exact pin makes MBF refuse to install, so "=x.y.z" becomes
-# "^x.y.z". Same as StandaloneStreamChat's loosen-deps.ps1.
+# Run after `qpm qmod zip`, which regenerates mod.json. Players often have newer compatible libraries, and MBF
+# refuses to install over an exact pin, so "=x.y.z" becomes "^x.y.z".
 Set-Location "$PSScriptRoot/.."
 $ErrorActionPreference = 'Stop'
 

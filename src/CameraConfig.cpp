@@ -27,7 +27,7 @@ namespace BeatCam {
             ReadFloat(*v, "z", out[2]);
         }
 
-        // As Newtonsoft's StringEnumConverter reads them, or a bool: Camera2 migrated some settings from bools.
+        // As Camera2 reads them, or a bool: it changed some settings from bools.
         template <typename E, size_t N>
         void ReadEnum(Value const& obj, char const* key, char const* const (&names)[N], E& out) {
             auto v = Member(obj, key);
@@ -54,7 +54,6 @@ namespace BeatCam {
 
     Range ParseRange(std::string const& text) {
         Range r;
-        // strtof also reads "Infinity" and "-Infinity", which is how .NET writes them.
         auto bound = [](std::string const& side, float& out) {
             char* end = nullptr;
             float const v = std::strtof(side.c_str(), &end);

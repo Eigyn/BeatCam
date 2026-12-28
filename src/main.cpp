@@ -36,9 +36,8 @@
 
 static modloader::ModInfo modInfo{MOD_ID, VERSION, 0};
 
-// The game's and other mods' exceptions must reach Unity through these hooks as they would
-// without BeatCam, so no hook catches around the original call (a catching hook aborts the
-// game instead). Only BeatCam's own part is guarded, and its errors are logged.
+// No hook may catch around the original call: the game's and other mods' exceptions must reach Unity, and a
+// hook that catches them aborts the game. Only BeatCam's own part is guarded.
 template <typename F>
 static void Guarded(char const* where, F&& f) {
     try {
@@ -50,15 +49,12 @@ static void Guarded(char const* where, F&& f) {
     }
 }
 
-// Every level start (including restarts) gets its own spectator and recording.
 MAKE_HOOK_MATCH_NO_CATCH(AudioTimeSyncController_StartSong, &GlobalNamespace::AudioTimeSyncController::StartSong, void,
                          GlobalNamespace::AudioTimeSyncController* self, float startTimeOffset) {
     AudioTimeSyncController_StartSong(self, startTimeOffset);
-    // The studio's level only provides the environment: no recording, no song cameras.
     Guarded("Starting the spectator", [&] { if (!BeatCam::Studio::Active()) BeatCam::SpectatorCamera::AttachTo(self); });
 }
 
-// Runs before StartSong for every level; records what the scene choice needs.
 MAKE_HOOK_MATCH_NO_CATCH(GameplayCoreInstaller_InstallBindings, &GlobalNamespace::GameplayCoreInstaller::InstallBindings, void,
                          GlobalNamespace::GameplayCoreInstaller* self) {
     Guarded("Closing the menu cameras", [] { BeatCam::StopMenuPreviews(); });
@@ -77,9 +73,8 @@ MAKE_HOOK_MATCH_NO_CATCH(MainFlowCoordinator_DidActivate, &GlobalNamespace::Main
     Guarded("Starting the menu cameras", [] { BeatCam::RestoreMenuOutput(); });
 }
 
-// After a level the game returns to the results screen without reactivating MainFlowCoordinator,
-// so the menu cameras also start when a menu scene becomes active, as Camera2 Utils/GameScenes.cs
-// (MIT) watches for.
+// From Camera2 Utils/GameScenes.cs (MIT): after a level the game returns to the results screen without
+// activating MainFlowCoordinator again.
 MAKE_HOOK_MATCH_NO_CATCH(SceneManager_Internal_ActiveSceneChanged, &UnityEngine::SceneManagement::SceneManager::Internal_ActiveSceneChanged, void,
                          UnityEngine::SceneManagement::Scene previous, UnityEngine::SceneManagement::Scene next) {
     SceneManager_Internal_ActiveSceneChanged(previous, next);
@@ -98,16 +93,13 @@ MAKE_HOOK_MATCH_NO_CATCH(BeatAvatarVisualController_Awake, &BeatSaber::BeatAvata
     Guarded("Noticing an avatar", [&] { BeatCam::Avatar::Woke(self); });
 }
 
-// Every screen the game shows, including other mods' BSML screens, gets its default-layer
-// canvases moved to the UI layer, so cameras with UI hidden hide them too.
 MAKE_HOOK_MATCH_NO_CATCH(ViewController_Activate, &HMUI::ViewController::__Activate, void, HMUI::ViewController* self,
                          bool addedToHierarchy, bool screenSystemEnabling) {
     ViewController_Activate(self, addedToHierarchy, screenSystemEnabling);
     Guarded("Moving a screen to the UI layer", [&] { BeatCam::Settings::MoveCanvasesToUI(self); });
 }
 
-// Ported from Camera2 HarmonyPatches/TransparentWalls.cs (MIT): wall glow and core on their own
-// layers, so a camera can show walls as frames only or not at all.
+// Ported from Camera2 HarmonyPatches/TransparentWalls.cs (MIT).
 MAKE_HOOK_MATCH_NO_CATCH(StretchableObstacle_SetAllProperties, &GlobalNamespace::StretchableObstacle::SetAllProperties, void,
                          GlobalNamespace::StretchableObstacle* self, float width, float height, float length, UnityEngine::Color color,
                          float manualUvOffset) {
@@ -119,8 +111,7 @@ MAKE_HOOK_MATCH_NO_CATCH(StretchableObstacle_SetAllProperties, &GlobalNamespace:
     });
 }
 
-// The flying score's text is on the UI layer but the rest of the effect (the outline shown for a
-// centered cut) is not, so cameras with UI hidden still showed it. Keep the whole effect on the text's layer.
+// Only the score's text is on the UI layer, so cameras with UI hidden still showed a centered cut's outline.
 MAKE_HOOK_MATCH_NO_CATCH(FlyingScoreEffect_InitAndPresent, &GlobalNamespace::FlyingScoreEffect::InitAndPresent, void,
                          GlobalNamespace::FlyingScoreEffect* self, GlobalNamespace::IReadonlyCutScoreBuffer* cutScoreBuffer, float duration,
                          UnityEngine::Vector3 targetPos, UnityEngine::Color color) {
@@ -128,7 +119,6 @@ MAKE_HOOK_MATCH_NO_CATCH(FlyingScoreEffect_InitAndPresent, &GlobalNamespace::Fly
     Guarded("Moving the flying score's layer", [&] {
         if (!self->_text) return;
         int const layer = self->_text->get_gameObject()->get_layer();
-        // The game reuses its effects, which keep their layers, so each one is moved only once.
         if (auto outline = self->_maxCutDistanceScoreIndicator; outline && outline->get_gameObject()->get_layer() == layer) return;
         for (auto part : self->GetComponentsInChildren<UnityEngine::Transform*>(true)) part->get_gameObject()->set_layer(layer);
     });
@@ -140,7 +130,6 @@ MOD_EXPORT_FUNC void setup(CModInfo* info) noexcept {
     Paper::Logger::RegisterFileContextId(MOD_ID);
 }
 
-// Called on the main thread once il2cpp and our dependencies are loaded.
 MOD_EXPORT_FUNC void late_load() noexcept {
     il2cpp_functions::Init();
     custom_types::Register::AutoRegister();

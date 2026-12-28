@@ -8,10 +8,9 @@
 
 #include "Canvas.hpp"
 
-// Plain C++ (no il2cpp): compiled into the mod and into the on-device tests.
+// Plain C++ (no il2cpp), so the tests build it too.
 namespace BeatCam {
-    // Ported from Camera2 Configuration/CameraSettings.cs (MIT). The names and defaults match its JSON, so
-    // PC camera files load unchanged; settings BeatCam doesn't use are ignored.
+    // Ported from Camera2 Configuration/CameraSettings.cs (MIT). The names and defaults match its JSON.
     enum class CameraType { FirstPerson, Attached, Positionable };
     enum class CameraStyle { Default, Side, Back, ThirdPerson, Avatar };
     enum class WallVisibility { Visible, Transparent, Hidden };
@@ -47,7 +46,7 @@ namespace BeatCam {
             bool sabers = true;
         } visible;
 
-        CanvasLayout::Area viewRect;  // as saved; CanvasLayout::Fit before use
+        CanvasLayout::Area viewRect;  // CanvasLayout::Fit before use
 
         struct {
             float position = 10.0f;
@@ -76,11 +75,10 @@ namespace BeatCam {
     }
 
     std::optional<CameraConfig> ParseCamera(std::string const& name, std::string const& json, std::string* error);
-    // Writes only what changed into json, so the file keeps the Camera2 settings BeatCam doesn't know.
+    // Writes only what changed, so the file keeps the Camera2 settings BeatCam doesn't know.
     std::optional<std::string> PatchCameraJson(std::string const& json, CameraConfig const& before, CameraConfig const& after);
     std::string DefaultCameraJson();
     std::optional<std::string> CameraStyleJson(CameraStyle style, int layer);
 
-    // Camera2 "min:max" bounds; either side may be empty or "Infinity".
     Range ParseRange(std::string const& text);
 }

@@ -29,19 +29,18 @@ namespace BeatCam::RenderBridge {
 
         // Render thread only.
         struct {
-            EGLContext triedContext = reinterpret_cast<EGLContext>(-1);  // the Unity context Init last ran with
+            EGLContext triedContext = reinterpret_cast<EGLContext>(-1);
             bool ready = false;
             EGLDisplay display = EGL_NO_DISPLAY;
             EGLConfig config = nullptr;
             EGLContext context = EGL_NO_CONTEXT;
-            EGLContext unityContext = EGL_NO_CONTEXT;  // the one ours shares objects with
-            GLuint programs[3] = {};                   // by color conversion, see Composite
-            GLuint targetFbo = 0;                      // ours, for DrawLayers
+            EGLContext unityContext = EGL_NO_CONTEXT;
+            GLuint programs[3] = {};
+            GLuint targetFbo = 0;
             PFNEGLPRESENTATIONTIMEANDROIDPROC presentationTime = nullptr;
             std::unordered_map<Recording*, EGLSurface> surfaces;
         } gl;
 
-        // One triangle that covers the viewport.
         char const* const kVertex = R"(#version 300 es
 out vec2 uv;
 void main() {
@@ -78,7 +77,6 @@ void main() {
             return s;
         }
 
-        // 0 if it does not build, so the next draw tries again.
         GLuint BuildProgram(int convert) {
             std::string const fragment = "#version 300 es\n#define CONVERT " + std::to_string(convert) + kFragment;
             GLuint vs = Compile(GL_VERTEX_SHADER, kVertex), fs = Compile(GL_FRAGMENT_SHADER, fragment.c_str());
@@ -96,7 +94,7 @@ void main() {
             return 0;
         }
 
-        // Creates our own context in Unity's share group, so Unity's GL state is never touched.
+        // Our own context in Unity's share group, so Unity's GL state is never touched.
         bool Init() {
             EGLContext unity = eglGetCurrentContext();
             if (unity == EGL_NO_CONTEXT) {
@@ -126,20 +124,17 @@ void main() {
             return true;
         }
 
-        // Draws the layers into the bound framebuffer. Our context must be current; only this draws in it, so
-        // blending, depth, culling and scissor stay off as GL starts. False if a shader did not build.
+        // Our context must be current. Only this draws in it, so blending, depth, culling and scissor stay off.
         bool Composite(std::vector<FrameLayer> const& layers, bool srgbTarget) {
             glClearColor(0, 0, 0, 1);
             glClear(GL_COLOR_BUFFER_BIT);
             for (auto const& layer : layers) {
-                // Video expects sRGB-encoded values (1), an sRGB target encodes on write and so needs linear
-                // ones (2), and matching values are copied (0).
+                // 1: video expects sRGB-encoded values. 2: an sRGB target encodes on write, so it needs linear ones.
                 int const convert = layer.linear == srgbTarget ? 0 : layer.linear ? 1 : 2;
                 auto& program = gl.programs[convert];
                 if (!program && !(program = BuildProgram(convert))) return false;
                 glUseProgram(program);
                 glBindTexture(GL_TEXTURE_2D, layer.texture);
-                // May reach past the frame, which crops that camera as Camera2 does.
                 glViewport(layer.x, layer.y, layer.width, layer.height);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             }
@@ -215,7 +210,6 @@ void main() {
                 gl.targetFbo = 0;
                 gl.ready = false;
             }
-            // Setup is tried once per Unity context, so a failure is retried when the context changes.
             if (!gl.ready && current != gl.triedContext) {
                 gl.triedContext = current;
                 gl.ready = Init();

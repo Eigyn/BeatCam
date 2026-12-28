@@ -1,4 +1,3 @@
-// Plain C++ logic tests. Built for Android and run on the Quest: scripts/test.ps1
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -32,10 +31,10 @@ static void MediaClockTests() {
     Check(c.Elapsed(1500) == 500, "clock runs from start");
     c.Pause(2000);
     Check(c.Elapsed(9000) == 1000, "clock stands still while paused");
-    c.Pause(3000);  // a second pause must not move the pause point
+    c.Pause(3000);
     c.Resume(5000);
     Check(c.Elapsed(6000) == 2000, "clock resumes where it paused");
-    c.Resume(7000);  // resume without pause is ignored
+    c.Resume(7000);
     Check(c.Elapsed(7000) == 3000, "clock ignores resume while running");
     c.Pause(8000);
     c.Resume(8500);
@@ -44,7 +43,6 @@ static void MediaClockTests() {
     Check(!c.Paused() && c.Elapsed(10) == 10, "clock restart clears pauses");
 }
 
-// A camera file as Camera2 on PC writes it (trimmed), including settings BeatCam ignores.
 static char const* const kCamera2Json = R"({
   "type": "Positionable",
   "worldCamVisibility": "HiddenWhilePlaying",
@@ -185,18 +183,18 @@ static void MovementTests() {
     auto onReached = [&](int i, bool) { reached = i; };
     auto a = p.Update(0.5f, std::nullopt, onReached);
     Check(!a && reached == 0, "holding the first frame");
-    a = p.Update(1.5f, std::nullopt, onReached);  // t = 2: halfway into frame 1
+    a = p.Update(1.5f, std::nullopt, onReached);
     Check(a && a->first == 1 && Near(a->second, 0.5f), "halfway through an eased transition");
-    a = p.Update(1.5f, std::nullopt, onReached);  // t = 3.5: holding frame 1
+    a = p.Update(1.5f, std::nullopt, onReached);
     Check(!a && reached == 1, "frame 1 reached");
     reached = -1;
-    a = p.Update(1.0f, std::nullopt, onReached);  // t = 4.5 loops to 0.5
+    a = p.Update(1.0f, std::nullopt, onReached);
     Check(!a && reached == 0, "loops back to the start");
 
     int calls = 0;
     auto counted = [&](int, bool) { calls++; };
     MovementPlayer hold(&*s);
-    hold.Update(3.2f, std::nullopt, counted);  // holding the last frame
+    hold.Update(3.2f, std::nullopt, counted);
     calls = 0;
     hold.Update(.2f, std::nullopt, counted);
     hold.Update(.2f, std::nullopt, counted);
@@ -204,7 +202,7 @@ static void MovementTests() {
     auto songLoop = *s;
     songLoop.syncToSong = true;
     MovementPlayer song(&songLoop);
-    song.Update(0, 4.5f, counted);  // 0.5 s into the second pass
+    song.Update(0, 4.5f, counted);
     calls = 0;
     song.Update(0, 4.6f, counted);
     song.Update(0, 4.7f, counted);
@@ -213,15 +211,15 @@ static void MovementTests() {
     auto pan = ParseMovementScript(R"({"loop": true, "frames": [
         {"position": {"x": 0}, "duration": 1}, {"position": {"x": 10}, "duration": 1}]})");
     if (pan) {
-        float fromX = -1;  // the transition's start pose, as SpectatorCamera caches it
+        float fromX = -1;
         auto from = [&](int i, bool) { fromX = pan->frames[i].position[0]; };
         MovementPlayer play(&*pan);
         auto start = play.Update(.5f, std::nullopt, from);
         auto const studio = ScriptPointAt(*pan, .5f);
         Check(start && start->first == 0 && Near(start->second, .5f) && Near(fromX, 10) && studio.from == 1 && studio.to == 0,
               "a looping script starts from its last keyframe, as the studio shows it");
-        play.Update(1.4f, std::nullopt, from);  // t = 1.9, near the end of the transition to x = 10
-        auto next = play.Update(.2f, std::nullopt, from);  // t = 2.1: 0.1 s into the next pass
+        play.Update(1.4f, std::nullopt, from);
+        auto next = play.Update(.2f, std::nullopt, from);
         Check(next && next->first == 0 && Near(next->second, .1f) && Near(fromX, 10),
               "a pass ending between updates reaches its last keyframe first");
     } else {
@@ -255,7 +253,7 @@ static void MovementTests() {
         MovementPlayer q(&*once);
         reached = -1;
         q.Update(0.98f, std::nullopt, onReached);
-        q.Update(0.04f, std::nullopt, onReached);  // skips past the end
+        q.Update(0.04f, std::nullopt, onReached);
         Check(reached == 1, "a frame past the end of a non-looping script lands on its last keyframe");
         reached = -1;
         Check(!q.Update(0.5f, std::nullopt, onReached) && reached == -1, "a finished script stays put");
@@ -268,10 +266,10 @@ static void MovementTests() {
     ]})");
     if (synced) {
         MovementPlayer back(&*synced);
-        float startX = -1;  // the transition's start pose, as SpectatorCamera caches it
+        float startX = -1;
         auto pose = [&](int i, bool) { startX = synced->frames[i].position[0]; };
         back.Update(0, 5.0f, pose);
-        auto mid = back.Update(0, 2.0f, pose);  // seek back into the first transition
+        auto mid = back.Update(0, 2.0f, pose);
         Check(mid && mid->first == 1 && Near(mid->second, 0.5f) && Near(startX, 0),
               "seeking back into a transition starts it from the frame before");
     } else {
@@ -507,7 +505,6 @@ static void PoseMathTests() {
     Check(near(Lerp(right, up, .25f), {.75f, .25f, 0}) && near(Sub(Add(v, up), up), v), "vector sums and lerp");
 }
 
-// Which of `frames` headset frames draw, with each frame's time jittered by ±2%.
 static std::string Draws(int fps, float hz, float gameRate, int frames) {
     FramePacer pacer;
     std::string pattern;
@@ -562,7 +559,6 @@ static void AvatarSettingsTests() {
         Check(ReadAvatar(doc) == s, "glasses and facial hair survive saving");
     }
 
-    // Every part of every viewer on its own: nothing else may change with it, also through the file.
     for (int viewer = 0; viewer < 3; ++viewer) {
         for (int part = 0; part < int(std::size(kAvatarPartKeys)); ++part) {
             AvatarSettings edited;
@@ -579,7 +575,6 @@ static void AvatarSettingsTests() {
 
     for (int step = 0; step < kAvatarScaleSteps; ++step) {
         AvatarSettings s;
-        // As the slider works its value out.
         s.scale = SnapAvatarScale(kAvatarScaleMin + float(step) / (kAvatarScaleSteps - 1) * (kAvatarScaleMax - kAvatarScaleMin));
         rapidjson::Document doc(rapidjson::kObjectType);
         WriteAvatar(doc, s);

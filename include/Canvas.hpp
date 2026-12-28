@@ -8,9 +8,7 @@
 #include <span>
 #include <vector>
 
-// The canvas: the 16:9 screen BeatCam's cameras are laid out on, like Camera2's monitor. The
-// settings controls, previews, recordings and the headset's capture all place cameras through
-// these functions, so they agree to the pixel.
+// The settings, previews, recordings and capture all place cameras through these, so they agree to the pixel.
 namespace BeatCam::CanvasLayout {
     struct Size {
         int width, height;
@@ -18,7 +16,6 @@ namespace BeatCam::CanvasLayout {
     };
     inline constexpr std::array<Size, 3> kSizes{{{1280, 720, "720p"}, {1920, 1080, "1080p"}, {2560, 1440, "1440p"}}};
 
-    // The lower one on a tie.
     constexpr Size const& Nearest(int height) {
         auto distance = [height](Size const& s) { return s.height > height ? s.height - height : height - s.height; };
         Size const* best = &kSizes[0];
@@ -27,14 +24,13 @@ namespace BeatCam::CanvasLayout {
         return *best;
     }
 
-    // A portrait (9:16) video of the canvas is its middle at full height. The width is a multiple of
-    // 16 for the encoder, so it can be a few pixels off 9:16.
+    // A multiple of 16 for the encoder.
     constexpr int PortraitWidth(int width, int height) {
         int const w = int(height * 9.0 / 16 / 16 + .5) * 16;
         return w < width ? w : width;
     }
 
-    // A camera's part of the canvas as fractions of it, x and y from the lower-left corner.
+    // As fractions of the canvas, x and y from the lower-left corner.
     struct Area {
         float x = 0, y = 0, width = 1, height = 1;
         bool operator==(Area const&) const = default;
@@ -44,7 +40,6 @@ namespace BeatCam::CanvasLayout {
     // NaN-safe: anything not >= lo becomes lo.
     constexpr float Clamp(float v, float lo, float hi) { return v >= lo ? (v <= hi ? v : hi) : lo; }
 
-    // Inside the canvas: the size fitted first, then the corner shifted in. Older files can reach past it.
     constexpr Area Fit(Area a) {
         a.width = Clamp(a.width, kMinSize, 1);
         a.height = Clamp(a.height, kMinSize, 1);
@@ -135,7 +130,6 @@ namespace BeatCam::CanvasLayout {
         return a;
     }
 
-    // Grown to fill the canvas with its shape kept, centered.
     constexpr Area Enlarge(Area a) {
         a = Fit(a);
         float const scale = 1 / (a.width > a.height ? a.width : a.height);
@@ -148,7 +142,6 @@ namespace BeatCam::CanvasLayout {
 
     enum class PreviewMode { All, Selected, Magnified };
 
-    // Filtering out other cameras must leave this camera in its recorded position.
     constexpr Area PreviewArea(Area area, PreviewMode mode) {
         return mode == PreviewMode::Magnified ? Enlarge(area) : area;
     }
@@ -157,8 +150,7 @@ namespace BeatCam::CanvasLayout {
         int x, y, width, height;
     };
 
-    // The area in a width x height canvas. Its size depends only on the area's size, so a moved
-    // camera keeps its texture, and the corner is clamped after rounding so no pixel spills over.
+    // The size depends only on the area's size, so a moved camera keeps its texture.
     inline Pixels ToPixels(Area a, int width, int height) {
         a = Fit(a);
         auto round = [](float v, int lo, int hi) { int const r = int(std::lround(v)); return r < lo ? lo : r > hi ? hi : r; };
@@ -166,9 +158,8 @@ namespace BeatCam::CanvasLayout {
         return {round(a.x * width, 0, width - w), round(a.y * height, 0, height - h), w, h};
     }
 
-    // Whether the pictures drawn over one hide all of it, together (camera pictures are opaque).
     inline bool Covered(Pixels below, std::span<Pixels const> above) {
-        std::vector<Pixels> open{below};  // its parts that still show
+        std::vector<Pixels> open{below};
         for (auto const& a : above) {
             std::vector<Pixels> rest;
             for (auto const& b : open) {
@@ -177,7 +168,6 @@ namespace BeatCam::CanvasLayout {
                     rest.push_back(b);
                     continue;
                 }
-                // What a leaves of b: the strips below and above it, then the ones beside it.
                 int const y0 = std::max(a.y, b.y), y1 = std::min(ay, by);
                 if (b.y < a.y) rest.push_back({b.x, b.y, b.width, a.y - b.y});
                 if (ay < by) rest.push_back({b.x, ay, b.width, by - ay});

@@ -1,5 +1,4 @@
-# Exercises the shipped method bodies with controlled platform results, on the Quest.
-# The fixtures supply Unity/codec state without loading Unity or touching the player's settings.
+# Runs the shipped method bodies, cut out of the sources by the markers below, against stand-ins for the platform.
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot/.."
 

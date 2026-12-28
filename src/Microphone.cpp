@@ -13,7 +13,7 @@ namespace BeatCam::Microphone {
     namespace {
         constexpr char const* kPermission = "android.permission.RECORD_AUDIO";
 
-        // Main thread's JNI env, with a local frame the caller pops.
+        // Main thread. The caller pops the local frame.
         JNIEnv* Env() {
             JNIEnv* env = nullptr;
             if (!modloader_jvm || modloader_jvm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return nullptr;
@@ -31,7 +31,7 @@ namespace BeatCam::Microphone {
             jobject manager = env->CallObjectMethod(app, env->GetMethodID(context, "getPackageManager", "()Landroid/content/pm/PackageManager;"));
             jobject name = env->CallObjectMethod(app, env->GetMethodID(context, "getPackageName", "()Ljava/lang/String;"));
             if (env->ExceptionCheck() || !manager || !name) return false;
-            constexpr jint kGetPermissions = 4096;  // PackageManager.GET_PERMISSIONS
+            constexpr jint kGetPermissions = 4096;
             jobject info = env->CallObjectMethod(manager, env->GetMethodID(env->GetObjectClass(manager), "getPackageInfo",
                                                  "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;"), name, kGetPermissions);
             if (env->ExceptionCheck() || !info) return false;
@@ -64,7 +64,7 @@ namespace BeatCam::Microphone {
             } else {
                 jint const granted = env->CallIntMethod(app, env->GetMethodID(env->GetObjectClass(app), "checkSelfPermission",
                                                                               "(Ljava/lang/String;)I"), env->NewStringUTF(kPermission));
-                if (!env->ExceptionCheck() && granted == 0) access = Access::Allowed;  // PERMISSION_GRANTED
+                if (!env->ExceptionCheck() && granted == 0) access = Access::Allowed;
             }
         }
         if (env->ExceptionCheck()) env->ExceptionClear();
@@ -75,7 +75,7 @@ namespace BeatCam::Microphone {
     void RequestAccess() {
         JNIEnv* env = Env();
         if (!env) return;
-        // Unity's activity; the main thread runs under Unity's class loader, so FindClass sees it.
+        // FindClass sees Unity's activity only on the main thread, which runs under Unity's class loader.
         jclass player = env->FindClass("com/unity3d/player/UnityPlayer");
         jobject activity = player ? env->GetStaticObjectField(player, env->GetStaticFieldID(player, "currentActivity", "Landroid/app/Activity;")) : nullptr;
         if (activity && !env->ExceptionCheck()) {
@@ -101,8 +101,7 @@ namespace BeatCam::Microphone {
         AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
         // Voice-call processing removes the game sound the headset speakers put into the mic.
         AAudioStreamBuilder_setInputPreset(builder, AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
-        // That preset is private by default, which would silence the Quest recorder's and
-        // streaming apps' own mic capture while we record (Android 11+).
+        // That preset is private by default, which would silence the Quest recorder's and streaming apps' microphone.
         using SetPrivacySensitive = void (*)(AAudioStreamBuilder*, bool);
         if (auto set = reinterpret_cast<SetPrivacySensitive>(dlsym(RTLD_DEFAULT, "AAudioStreamBuilder_setPrivacySensitive"))) set(builder, false);
         AAudioStreamBuilder_setDataCallback(builder, OnData, &capture->onSamples);

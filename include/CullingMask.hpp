@@ -4,12 +4,11 @@
 
 // Plain C++ (no il2cpp), so the tests build it too.
 namespace BeatCam {
-    // Ported from Camera2 Utils/VisibilityMasks.cs (MIT): the game layers BeatCam toggles.
+    // Ported from Camera2 Utils/VisibilityMasks.cs (MIT).
     namespace Layer {
         constexpr int ThirdPerson = 3, Floor = 4, UI = 5, FirstPerson = 6, Notes = 8, Debris = 9, Avatar = 10, Walls = 11,
                       Sabers = 12, CutParticles = 16, CustomNotes = 24, WallTextures = 25, PlayerPlatform = 28;
-        // Layers other Quest mods use to show objects only in the headset or only on spectator
-        // cameras (the CameraUtils convention; numbers only, no code taken).
+        // The CameraUtils convention for headset-only and spectator-only objects (numbers only, no code taken).
         constexpr int HmdOnly = 17, DesktopOnly = 18, AlwaysVisible = 21, DesktopOnlyAndReflected = 23,
                       HmdOnlyAndReflected = 24, AlwaysVisibleAndReflected = 26;
     }
@@ -21,8 +20,7 @@ namespace BeatCam {
                                       Bit(Layer::Sabers) | Bit(Layer::CutParticles) | Bit(Layer::CustomNotes) |
                                       Bit(Layer::WallTextures) | Bit(Layer::PlayerPlatform);
 
-    // Ported from Camera2 CameraSettings.ApplyLayerBitmask (MIT). gameMask: the headset
-    // camera's culling mask, which supplies "everything else".
+    // Ported from Camera2 CameraSettings.ApplyLayerBitmask (MIT).
     constexpr int BuildCullingMask(int gameMask, CameraConfig const& c) {
         auto const& v = c.visible;
         int m = v.everythingElse ? (gameMask & ~kControlledLayers) : 0;
@@ -31,8 +29,7 @@ namespace BeatCam {
         } else if (v.walls == WallVisibility::Transparent) {
             m |= Bit(Layer::Walls);
         }
-        // shortcut: ForceCustomNotes shows the normal notes; Camera2's custom-note layer is the
-        // HMD-only layer on Quest. Revisit with a Quest custom notes mod that marks its notes.
+        // shortcut: ForceCustomNotes shows the normal notes; Camera2's custom-note layer is the HMD-only one on Quest.
         if (v.notes != NoteVisibility::Hidden) m |= Bit(Layer::Notes);
         if (!v.excludeAvatars && v.avatar != AvatarVisibility::Hidden) {
             m |= Bit(Layer::Avatar);

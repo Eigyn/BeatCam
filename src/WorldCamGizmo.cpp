@@ -17,8 +17,7 @@ using namespace UnityEngine;
 
 namespace BeatCam {
     namespace {
-        // Unity's default primitive material may be stripped from the game; BSML's screen handle
-        // uses this game shader instead. Kept, as finding it searches every loaded shader.
+        // Unity's default primitive material may be stripped from the game. Kept, as finding this searches every shader.
         Shader* GlowingShader() {
             static SafePtrUnity<Shader> found;
             if (!found)
@@ -32,7 +31,6 @@ namespace BeatCam {
 
         enum Look { Body, Lens, Aimed };
 
-        // Shared by every handle, so Unity doesn't switch materials for each part of each keyframe's.
         // Made again when a scene change unloaded one that no handle was using.
         Material* HandleMaterial(Look look) {
             static Color const colors[]{Color(0.6f, 0.6f, 0.65f, 0), Color(0.2f, 0.6f, 1, 0), Color(1, 0.8f, 0.2f, 0)};
@@ -42,10 +40,8 @@ namespace BeatCam {
             return material ? material.ptr() : nullptr;
         }
 
-        // The controllers the menu pointer uses (left, right).
         SafePtrUnity<GlobalNamespace::VRController> controllers[2];
 
-        // Searches the scene, so only a new handle does this, and only when one of them is gone.
         void FindControllers() {
             if (controllers[0] && controllers[1]) return;
             for (auto& controller : controllers) controller.clear();
@@ -63,7 +59,6 @@ namespace BeatCam {
             }
         }
 
-        // The frame whose trigger press already grabbed a handle: one press grabs one handle.
         int claimedFrame = -1;
 
         Renderer* AddPart(Transform* parent, Look look, PrimitiveType type, Vector3 position, Vector3 scale, Quaternion rotation) {
@@ -100,8 +95,7 @@ namespace BeatCam {
             auto& hand = hands.hand[i];
             hand.valid = true;
             hand.trigger = controller->get_triggerValue();
-            // The menu laser hangs off the view anchor; the tracked pose points about 20° away (BSML's
-            // screen handle grabs with the anchor too).
+            // The menu laser hangs off the view anchor; the tracked pose points about 20° away.
             auto aim = controller->_viewAnchorTransform;
             if (!aim) aim = controller->get_transform();
             aim->GetPositionAndRotation(byref(hand.position), byref(hand.rotation));

@@ -20,7 +20,6 @@ namespace BeatCam::JsonFile {
         return it == object.MemberEnd() ? nullptr : &it->value;
     }
 
-    // A missing key, or one of another type, leaves out as it is.
     inline void ReadBool(rapidjson::Value const& object, char const* key, bool& out) {
         if (auto v = Member(object, key); v && v->IsBool()) out = v->GetBool();
     }
