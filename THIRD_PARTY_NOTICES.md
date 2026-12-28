@@ -35,7 +35,7 @@ The [QPM lockfile](qpm.shared.json) records the versions used to build BeatCam. 
 
 | Project | Use in BeatCam |
 |---|---|
-| [And64InlineHook](https://github.com/Rprop/And64InlineHook) by Rprop | `CMakeLists.txt` compiles the ARM64 implementation supplied with beatsaber-hook into `libbeatcam.so`. |
+| [And64InlineHook](https://github.com/Rprop/And64InlineHook) by Rprop | `src/InlineHook.cpp` compiles the ARM64 implementation supplied with beatsaber-hook into `libbeatcam.so`. |
 | [RapidJSON](https://github.com/Tencent/rapidjson) by Tencent and Milo Yip | BeatCam uses the headers supplied with beatsaber-hook to read and write camera settings, scenes, and movement scripts. |
 | [{fmt}](https://github.com/fmtlib/fmt) by Victor Zverovich and contributors | Formats diagnostic messages for paperlog, including details about the OpenXR layers in `src/XrCapture.cpp`. |
 | [bs-cordl](https://github.com/QuestPackageManager/bs-cordl) and `libil2cpp` | The Beat Saber bindings generated with Fernthedev's [cordl](https://github.com/Fernthedev/cordl) and Unity's IL2CPP headers let C++ code use game and Unity classes. |

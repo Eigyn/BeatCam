@@ -1,6 +1,9 @@
+#include <sys/mman.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 #include "AreaHistory.hpp"
@@ -13,6 +16,7 @@
 #include "MovementScript.hpp"
 #include "PoseMath.hpp"
 #include "Scenes.hpp"
+#include "beatsaber-hook/shared/inline-hook/And64InlineHook.hpp"
 
 using namespace BeatCam;
 
@@ -583,6 +587,52 @@ static void AvatarSettingsTests() {
     }
 }
 
+static int (*original)(int);
+static int AddOne(int x) { return original(x) + 1; }
+static int (*laterOriginal)(int);
+static int Double(int x) { return laterOriginal(x) * 2; }
+
+// Two mods hook one function, and the first hook's address, 0x..5897a000, reads as a load from an unmapped address.
+static void SharedHookTests() {
+    auto page = [](uintptr_t at) {
+        auto memory = mmap(reinterpret_cast<void*>(at), 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        return memory == MAP_FAILED ? nullptr : static_cast<uint32_t*>(memory);
+    };
+    auto write = [](uint32_t* at, std::initializer_list<uint32_t> code) {
+        std::ranges::copy(code, at);
+        __builtin___clear_cache(reinterpret_cast<char*>(at), reinterpret_cast<char*>(at + code.size()));
+    };
+    auto writeJump = [&](uint32_t* at, void* target) {
+        std::memcpy(at + 2, &target, sizeof(target));
+        write(at, {0x58000051, 0xd61f0220});  // ldr x17, #8; br x17
+    };
+    auto call = [](uint32_t* function, int x) { return reinterpret_cast<int (*)(int)>(function)(x); };
+    constexpr uint32_t kNop = 0xd503201f, kRet = 0xd65f03c0, kAdd1 = 0x11000400, kTimes16 = 0x531c6c00;
+
+    auto const game = page(0x2100000000), hooks = page(0x205897a000);
+    Check(game && hooks, "memory for the hook tests");
+    if (!game || !hooks) return;
+    write(hooks, {kTimes16, kRet});
+    writeJump(hooks + 16, reinterpret_cast<void*>(&AddOne));
+
+    for (int odd = 0; odd < 2; ++odd) {  // a hook on an odd word starts with a nop
+        auto const theirsFirst = game + 32 * (1 + odd) + odd;
+        if (odd) write(theirsFirst, {kNop});
+        writeJump(theirsFirst + odd, hooks);
+        A64HookFunction(theirsFirst, reinterpret_cast<void*>(&AddOne), reinterpret_cast<void**>(&original));
+        Check(call(theirsFirst, 3) == 3 * 16 + 1, "a hook on another mod's hook calls it");
+
+        auto const oursFirst = game + 32 * (3 + odd) + odd;
+        write(oursFirst, {kAdd1, kAdd1, kAdd1, kAdd1, kAdd1, kRet});
+        A64HookFunction(oursFirst, hooks + 16, reinterpret_cast<void**>(&original));
+        Check(call(oursFirst, 3) == 3 + 5 + 1, "a hook calls the function it replaced");
+        // What another mod's copy of the library does.
+        laterOriginal = reinterpret_cast<int (*)(int)>(A64HookFunctionV(oursFirst, reinterpret_cast<void*>(&Double), game + 64 * (4 + odd), 200));
+        Check(call(oursFirst, 3) == (3 + 5 + 1) * 2, "another mod can hook the same function later");
+    }
+}
+
 int main() {
     MediaClockTests();
     FramePacerTests();
@@ -598,6 +648,7 @@ int main() {
     MovementTests();
     CullingMaskTests();
     AvatarSettingsTests();
+    SharedHookTests();
     std::printf(failures ? "%d failed\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }
