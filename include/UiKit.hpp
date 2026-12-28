@@ -70,9 +70,14 @@ namespace BeatCam::Ui {
         return start == std::string::npos ? std::string{} : s.substr(start, s.find_last_not_of(' ') - start + 1);
     }
 
-    inline void RowButton(UnityEngine::GameObject* rows, StringW text, std::string const& hint, std::function<void()> onClick) {
+    inline constexpr float kSettingWidth = 90;
+
+    inline void RowButton(UnityEngine::GameObject* rows, StringW text, std::string const& hint, std::function<void()> onClick,
+                          bool wide = false) {
         auto button = BSML::Lite::CreateUIButton(rows, text, std::move(onClick));
-        button->get_gameObject()->AddComponent<UnityEngine::UI::LayoutElement*>()->set_preferredHeight(7);
+        auto layout = button->get_gameObject()->AddComponent<UnityEngine::UI::LayoutElement*>();
+        layout->set_preferredHeight(7);
+        if (wide) layout->set_preferredWidth(kSettingWidth);
         Hint(button, hint);
     }
 

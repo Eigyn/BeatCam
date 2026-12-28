@@ -98,6 +98,28 @@ static void CameraConfigTests() {
           "valid one-sided infinite bounds still load");
 }
 
+static void CameraStyleTests() {
+    using enum CameraStyle;
+    struct { CameraStyle style; CanvasLayout::Area area; } const styles[]{
+        {Default, {0, 0, 1, 1}}, {Side, {0, 0, .195f, .395f}}, {Back, {.8f, 0, .2f, .3f}},
+        {ThirdPerson, {0, 0, 1.f / 3, 1.f / 3}}, {Avatar, {0, 0, 1.f / 3, 1.f / 3}}};
+    for (auto const& [style, area] : styles) {
+        auto const camera = ParseCamera("New", CameraStyleJson(style, 3).value_or(""), nullptr);
+        Check(camera && camera->layer == 3 && Near(camera->viewRect.x, area.x) && Near(camera->viewRect.y, area.y) &&
+              Near(camera->viewRect.width, area.width) && Near(camera->viewRect.height, area.height), "a new camera has its style's place");
+    }
+}
+
+static void ExcludeAvatarsTests() {
+    auto const selfie = ParseCamera("Selfie", R"({"visibleObjects": {"Avatar": "ForceVisibleInFP"}})", nullptr);
+    auto edited = *selfie;
+    edited.visible.excludeAvatars = true;
+    auto const json = PatchCameraJson(R"({"visibleObjects": {"Avatar": "ForceVisibleInFP"}})", *selfie, edited);
+    auto const saved = ParseCamera("Selfie", json.value_or(""), nullptr);
+    Check(!selfie->visible.excludeAvatars && saved && saved->visible.excludeAvatars, "excluding avatars survives saving");
+    Check(saved && saved->visible.avatar == AvatarVisibility::ForceVisibleInFP, "and leaves the avatar setting as it was");
+}
+
 static void CameraEditTests() {
     auto const original = ParseCamera("Side", kCamera2Json, nullptr);
     if (!original) return;
@@ -340,6 +362,15 @@ static void CullingMaskTests() {
     Check((m & Bit(Layer::Walls)) && !(m & Bit(Layer::WallTextures)), "transparent walls show frames only");
     Check((m & Bit(Layer::FirstPerson)) && !(m & Bit(Layer::ThirdPerson)), "first-person avatar on a first-person camera");
     Check(!(m & Bit(Layer::UI)) && !(m & Bit(0)), "UI and everything else off");
+
+    constexpr int avatars = Bit(Layer::Avatar) | Bit(Layer::FirstPerson) | Bit(Layer::ThirdPerson);
+    for (auto type : {CameraType::FirstPerson, CameraType::Attached, CameraType::Positionable}) {
+        CameraConfig c;
+        c.type = type;
+        int const shown = BuildCullingMask(everything, c);
+        c.visible.excludeAvatars = true;
+        Check((shown & avatars) && BuildCullingMask(everything, c) == (shown & ~avatars), "excluding avatars hides only avatars");
+    }
 }
 
 static void CanvasTests() {
@@ -444,7 +475,7 @@ static void AvatarSettingsTests() {
     for (auto viewer : {AvatarViewer::Headset, AvatarViewer::FirstPerson})
         Check(!fresh.Shows(viewer, Head) && !fresh.Shows(viewer, FacialHair) && fresh.Shows(viewer, Body) &&
               fresh.Shows(viewer, LeftHand) && fresh.Shows(viewer, RightHand), "first person starts with only the body and hands");
-    Check(fresh.Shows(AvatarViewer::Positionable, Head) && fresh.Shows(AvatarViewer::Positionable, Mouth) &&
+    Check(fresh.Shows(AvatarViewer::Positionable, Head) && fresh.Shows(AvatarViewer::Positionable, Eyes) &&
           !fresh.Shows(AvatarViewer::Positionable, Glasses) && !fresh.Shows(AvatarViewer::Positionable, FacialHair),
           "positionable starts with all but glasses and facial hair");
 
@@ -454,9 +485,21 @@ static void AvatarSettingsTests() {
           "a bad part keeps its default, the next one still loads");
     Check(read(R"({"avatar": 5})") == fresh && read(R"({"avatar": {"scale": -1}})").scale == .5f, "a bad avatar object, a scale below the least");
 
+    Check(fresh.glasses == AvatarGlasses::None && fresh.facialHair == AvatarFacialHair::None, "no glasses or facial hair to start with");
+    auto const worn = read(R"({"avatar": {"glasses": 2, "facialHair": 4}})");
+    Check(worn.glasses == AvatarGlasses::Sunglasses && worn.facialHair == AvatarFacialHair::Moustache2, "a number past the list means its last");
+    for (int i = 0; i <= int(AvatarFacialHair::Moustache2); ++i) {
+        AvatarSettings s;
+        s.glasses = AvatarGlasses(i % 3);
+        s.facialHair = AvatarFacialHair(i);
+        rapidjson::Document doc(rapidjson::kObjectType);
+        WriteAvatar(doc, s);
+        Check(ReadAvatar(doc) == s, "glasses and facial hair survive saving");
+    }
+
     // Every part of every viewer on its own: nothing else may change with it, also through the file.
     for (int viewer = 0; viewer < 3; ++viewer) {
-        for (int part = 0; part < 9; ++part) {
+        for (int part = 0; part < int(std::size(kAvatarPartKeys)); ++part) {
             AvatarSettings edited;
             bool& shown = edited.Shows(AvatarViewer(viewer), AvatarPart(part));
             shown = !shown;
@@ -486,6 +529,8 @@ int main() {
     CanvasTests();
     PoseMathTests();
     CameraConfigTests();
+    CameraStyleTests();
+    ExcludeAvatarsTests();
     CameraEditTests();
     SceneTests();
     MovementTests();

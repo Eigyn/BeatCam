@@ -91,6 +91,7 @@ namespace BeatCam {
             ReadBool(*v, "Debris", o.debris);
             ReadBool(*v, "UI", o.ui);
             ReadEnum(*v, "Avatar", kAvatar, o.avatar);
+            ReadBool(*v, "ExcludeAvatars", o.excludeAvatars);
             ReadBool(*v, "Floor", o.floor);
             ReadBool(*v, "CutParticles", o.cutParticles);
             ReadEnum(*v, "Notes", kNotes, o.notes);
@@ -157,6 +158,7 @@ namespace BeatCam {
         patch(doc, "visibleObjects", "Walls", kWalls[int(b.walls)], kWalls[int(a.walls)]);
         patch(doc, "visibleObjects", "Notes", kNotes[int(b.notes)], kNotes[int(a.notes)]);
         patch(doc, "visibleObjects", "Avatar", kAvatar[int(b.avatar)], kAvatar[int(a.avatar)]);
+        patch(doc, "visibleObjects", "ExcludeAvatars", b.excludeAvatars, a.excludeAvatars);
         patch(doc, "visibleObjects", "Debris", b.debris, a.debris);
         patch(doc, "visibleObjects", "UI", b.ui, a.ui);
         patch(doc, "visibleObjects", "Floor", b.floor, a.floor);
@@ -219,7 +221,9 @@ namespace BeatCam {
         }
 
         switch (style) {
-            case CameraStyle::Default: break;
+            case CameraStyle::Default:
+                camera.viewRect = {};
+                break;
             case CameraStyle::Side:
                 camera.fov = 75;
                 camera.viewRect = {0, 0, .195f, .395f};

@@ -44,6 +44,7 @@ The [QPM lockfile](qpm.shared.json) records the versions used to build BeatCam. 
 ## Design references and compatibility
 
 - Metalit's [Qounters++](https://github.com/Metalit/Qounters) inspired the way `src/Studio.cpp` opens a song environment behind the editor and returns to the menu. BeatCam implements the scene switch independently. The editor layout follows Eigyn's Camera2+ studio.
+- `src/Avatar.cpp` follows Eigyn's BetterBSAvatar for PC (MIT): `AvatarCloneSpawner.cs` for copying the game's avatar and giving it the saved look, and `AvatarTrackedPoseDriver.cs` for posing it from the controllers' view anchors.
 - When [MetaCore](https://github.com/Metalit/MetaCore) by Metalit is present, the studio calls its cleanup and end-of-map functions on exit so other mods can reset. MetaCore is optional.
 - `src/XrCapture.cpp` uses the [Khronos OpenXR specification](https://registry.khronos.org/OpenXR/) for the types and values used to submit the spectator view.
 

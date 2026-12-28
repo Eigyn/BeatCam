@@ -14,6 +14,7 @@
 #include <tuple>
 #include <vector>
 
+#include "Avatar.hpp"
 #include "BeatSaber/Settings/RoomSettings.hpp"
 #include "BeatSaber/Settings/Settings.hpp"
 #include "Unity/Mathematics/float3.hpp"
@@ -517,7 +518,11 @@ namespace BeatCam {
                 v.texture->Create();
                 if (v.layer.texture) v.layer.texture = NativeName(v.texture.ptr());
             }
+            Avatar::ShowTo(v.config.type == CameraType::FirstPerson ? AvatarViewer::FirstPerson : AvatarViewer::Positionable);
+            if (v.config.visible.excludeAvatars) Avatar::HideAll();
             v.camera->Render();
+            Avatar::Unhide();
+            Avatar::ShowTo(AvatarViewer::Headset);
         }
 
         // A new texture shows leftover GPU memory until the camera first draws into it, so a

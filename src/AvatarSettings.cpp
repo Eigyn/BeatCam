@@ -13,9 +13,14 @@ namespace BeatCam {
         auto const avatar = JsonFile::Member(config, "avatar");
         if (!avatar || !avatar->IsObject()) return s;
         JsonFile::ReadBool(*avatar, "enabled", s.enabled);
-        int showIn = int(s.showIn);
-        JsonFile::ReadInt(*avatar, "showIn", showIn, 0, int(AvatarContext::MenusAndGameplay));
-        s.showIn = AvatarContext(showIn);
+        auto choice = [&]<typename T>(char const* key, T& value, T last) {
+            int number = int(value);
+            JsonFile::ReadInt(*avatar, key, number, 0, int(last));
+            value = T(number);
+        };
+        choice("showIn", s.showIn, AvatarContext::MenusAndGameplay);
+        choice("glasses", s.glasses, AvatarGlasses::Sunglasses);
+        choice("facialHair", s.facialHair, AvatarFacialHair::Moustache2);
         if (auto scale = JsonFile::Member(*avatar, "scale"); scale && scale->IsNumber()) s.scale = SnapAvatarScale(scale->GetDouble());
         for (size_t viewer = 0; viewer < s.parts.size(); ++viewer) {
             auto const parts = JsonFile::Member(*avatar, kAvatarViewerKeys[viewer]);
@@ -31,8 +36,9 @@ namespace BeatCam {
         auto& avatar = JsonFile::Object(config, "avatar", a);
         JsonFile::Set(avatar, "enabled", rapidjson::Value(settings.enabled), a);
         JsonFile::Set(avatar, "showIn", rapidjson::Value(int(settings.showIn)), a);
-        // From the tenths, so the file reads 1.1 and not 1.100000023841858.
         JsonFile::Set(avatar, "scale", rapidjson::Value(std::round(settings.scale * 10.0) / 10), a);
+        JsonFile::Set(avatar, "glasses", rapidjson::Value(int(settings.glasses)), a);
+        JsonFile::Set(avatar, "facialHair", rapidjson::Value(int(settings.facialHair)), a);
         for (size_t viewer = 0; viewer < settings.parts.size(); ++viewer) {
             auto& parts = JsonFile::Object(avatar, kAvatarViewerKeys[viewer], a);
             for (size_t part = 0; part < settings.parts[viewer].size(); ++part)

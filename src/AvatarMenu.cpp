@@ -6,28 +6,15 @@
 #include <string>
 #include <utility>
 
-#include "BeatSaber/AvatarCore/BeatAvatarSelectionView.hpp"
-#include "BeatSaber/BeatAvatarAdapter/BeatAvatar.hpp"
-#include "BeatSaber/BeatAvatarSDK/AvatarData.hpp"
-#include "BeatSaber/BeatAvatarSDK/AvatarDataModel.hpp"
-#include "BeatSaber/BeatAvatarSDK/AvatarPropertyBlockColorSetter.hpp"
-#include "BeatSaber/BeatAvatarSDK/BeatAvatarVisualController.hpp"
+#include "Avatar.hpp"
 #include "Config.hpp"
 #include "HMUI/ViewController.hpp"
 #include "Settings.hpp"
 #include "SpectatorCamera.hpp"
 #include "UiKit.hpp"
-#include "UnityEngine/Material.hpp"
-#include "UnityEngine/MeshFilter.hpp"
-#include "UnityEngine/Renderer.hpp"
-#include "UnityEngine/Resources.hpp"
-#include "UnityEngine/SceneManagement/Scene.hpp"
-#include "UnityEngine/Shader.hpp"
-#include "UnityEngine/SpriteRenderer.hpp"
 #include "UnityEngine/Time.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
 #include "bsml/shared/BSML/Components/Settings/SliderSetting.hpp"
-#include "bsml/shared/BSML/Components/Settings/ToggleSetting.hpp"
 #include "bsml/shared/Helpers/creation.hpp"
 #include "custom-types/shared/macros.hpp"
 #include "logging.hpp"
@@ -56,40 +43,48 @@ namespace BeatCam::AvatarMenu {
     using namespace Ui;
 
     namespace {
-        constexpr char const* kPartLabels[]{"Head", "Hair", "Eyes", "Mouth", "Glasses", "Facial Hair", "Body", "Left Hand", "Right Hand"};
+        constexpr char const* kPartLabels[]{"Head", "Hair", "Eyes", "Glasses", "Facial Hair", "Body", "Left Hand", "Right Hand"};
         static_assert(std::size(kPartLabels) == std::size(kAvatarPartKeys));
 
-        SafePtrUnity<AvatarFlow> flow;  // kept, and shown again on the next Open
+        SafePtrUnity<AvatarFlow> flow;
         SafePtrUnity<GameObject> page, previewPanel;
         std::function<GameObject*(Transform*)> showPreview;
-        AvatarSettings settings;  // as saved
+        AvatarSettings settings;
         std::string status;
         int tab = 0;
-        bool active = false;  // from the menu's activation until Back
+        bool active = false;
         bool rebuild = false;
         bool previewOpen = false;
-        // The scale is saved once the slider settles, not at every step of a drag.
         std::optional<float> draggedScale;
-        float dragSettle = 0;  // seconds left
+        float dragSettle = 0;
 
         void Save(std::function<void(AvatarSettings&)> const& change) {
-            auto const saved = UpdateConfig([&](Config& c) { change(c.avatar); });
+            auto const saved = UpdateConfig([&](Config& c) {
+                change(c.avatar);
+                if (draggedScale) c.avatar.scale = *draggedScale;
+            });
+            draggedScale.reset();
             if (saved) settings = saved->avatar;
-            // A failed change goes back to what is saved.
+            Avatar::Apply(settings);
             std::string const message = saved ? "" : "Avatar settings could not be saved.";
             rebuild |= !saved || message != status;
             status = message;
         }
 
         void SaveScale() {
-            if (auto const scale = std::exchange(draggedScale, std::nullopt)) Save([&](AvatarSettings& s) { s.scale = *scale; });
+            if (draggedScale) Save([](AvatarSettings&) {});
         }
 
-        // The settings menu opens its own once it is back, and there is only one, so this closes no other.
         void ClosePreview() {
             if (!std::exchange(previewOpen, false)) return;
             CloseCameraPreview();
             RemovePanel(previewPanel);
+        }
+
+        void Note(GameObject* rows, StringW text) {
+            auto layout = Label(rows->get_transform(), text, 3.1f, 0, 0, 1, 1)->get_gameObject()->AddComponent<UI::LayoutElement*>();
+            layout->set_preferredWidth(kSettingWidth);
+            layout->set_preferredHeight(10);
         }
 
         void GeneralPage(GameObject* rows) {
@@ -101,18 +96,35 @@ namespace BeatCam::AvatarMenu {
             auto scale = BSML::Lite::CreateSliderSetting(rows, "Avatar Scale", kAvatarScaleStep, settings.scale, kAvatarScaleMin,
                                                          kAvatarScaleMax, .5f, true, {0, 0}, [](float value) {
                 float const snapped = SnapAvatarScale(value);
-                // Setting the slider up reports its value too, and a drag can go on after Back.
+                // Setting the slider up reports its value too.
                 if (!active || snapped == draggedScale.value_or(settings.scale)) return;
                 draggedScale = snapped;
                 dragSettle = .25f;
+                auto live = settings;
+                live.scale = snapped;
+                Avatar::Apply(live);
             });
             scale->slider->set_numberOfSteps(kAvatarScaleSteps);
             scale->formatter = [](float value) -> StringW { return std::format("{:.1f}", value); };
             scale->slider->Refresh();
             Hint(scale, "How big the avatar is. 1.0 is its normal size.");
+            Panel(rows->get_transform(), 0, 0, 1, 1)->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_preferredHeight(4);
+            Note(rows, "Beat Saber has these unused avatar meshes in the game files for some reason... "
+                       "now you can really spice up yo avatar!");
+            Choice(rows->get_transform(), "Glasses", "Shown where Glasses is on in the Visibility tabs.",
+                   {"None", "Glasses", "Sunglasses"}, size_t(settings.glasses),
+                   [](size_t i) { Save([=](AvatarSettings& s) { s.glasses = AvatarGlasses(i); }); });
+            Choice(rows->get_transform(), "Facial Hair", "Shown where Facial Hair is on in the Visibility tabs.",
+                   {"None", "Beard", "Moustache 1", "Moustache 2"}, size_t(settings.facialHair),
+                   [](size_t i) { Save([=](AvatarSettings& s) { s.facialHair = AvatarFacialHair(i); }); });
         }
 
         void PartsPage(GameObject* rows, AvatarViewer viewer) {
+            constexpr char const* labels[]{
+                "Visibility of different avatar parts to the headset display\n(what you see through the lenses)",
+                "Visibility of different avatar parts to first person cameras",
+                "Visibility of different avatar parts to positionable cameras"};
+            Note(rows, labels[int(viewer)]);
             constexpr char const* hints[]{"Show this part to you in the headset.", "Show this part to first person cameras.",
                                           "Show this part to positionable cameras."};
             for (size_t i = 0; i < std::size(kPartLabels); ++i) {
@@ -144,51 +156,6 @@ namespace BeatCam::AvatarMenu {
             Label(root, status, 3.1f, .07f, .02f, .93f, .075f);
             Settings::MoveCanvasesToUI(flow->view);
         }
-
-        std::string PathOf(Transform* t) {
-            auto path = static_cast<std::string>(t->get_name());
-            for (auto up = t->get_parent(); up; up = up->get_parent()) path = static_cast<std::string>(up->get_name()) + "/" + path;
-            return path;
-        }
-
-        // shortcut: only for building the avatar itself, which has to know which avatars Quest's menu holds and
-        // how their parts hang together. Goes once that is in.
-        void LogGameAvatars() {
-            auto const avatars = Resources::FindObjectsOfTypeAll<BeatSaber::BeatAvatarSDK::BeatAvatarVisualController*>();
-            INFO("Game avatars: {}", avatars.size());
-            auto of = [](UnityW<MeshFilter> mesh) -> Renderer* { return mesh ? mesh->GetComponent<Renderer*>() : nullptr; };
-            for (auto avatar : avatars) {
-                auto go = avatar->get_gameObject();
-                auto skin = avatar->_skinPropertyBlockColorSetter;
-                INFO("Avatar {} (in a scene: {}, active: {}, BeatAvatar: {}, parts model: {})", PathOf(avatar->get_transform()),
-                     go->get_scene().IsValid(), go->get_activeInHierarchy(),
-                     bool(go->GetComponentInParent<BeatSaber::BeatAvatarAdapter::BeatAvatar*>(true)), avatar->_avatarPartsModel != nullptr);
-                Renderer* const parts[]{skin ? skin->_renderer.ptr() : nullptr, of(avatar->_headTopMeshFilter),
-                                        avatar->_eyesSprite.ptr(), avatar->_mouthSprite.ptr(),
-                                        of(avatar->_glassesMeshFilter), of(avatar->_facialHairMeshFilter),
-                                        of(avatar->_bodyMeshFilter), of(avatar->_leftHandsHairMeshFilter),
-                                        of(avatar->_rightHandsHairMeshFilter)};
-                static_assert(std::size(parts) == std::size(kPartLabels));
-                for (size_t i = 0; i < std::size(parts); ++i) {
-                    if (!parts[i]) {
-                        INFO("  {}: no renderer", kPartLabels[i]);
-                        continue;
-                    }
-                    auto material = parts[i]->get_sharedMaterial();
-                    INFO("  {}: {} (layer {}, enabled: {}, shader: {})", kPartLabels[i], PathOf(parts[i]->get_transform()),
-                         parts[i]->get_gameObject()->get_layer(), parts[i]->get_enabled(),
-                         material ? static_cast<std::string>(material->get_shader()->get_name()) : "none");
-                }
-                // What the nine parts leave out would stay visible with all of them off.
-                for (auto renderer : go->GetComponentsInChildren<Renderer*>(true))
-                    if (!std::ranges::contains(parts, renderer)) INFO("  Other renderer: {}", PathOf(renderer->get_transform()));
-            }
-            for (auto view : Resources::FindObjectsOfTypeAll<BeatSaber::AvatarCore::BeatAvatarSelectionView*>()) {
-                auto model = view->_avatarDataModel;
-                INFO("Avatar data on {}: model {}, avatar {}", PathOf(view->get_transform()), model != nullptr,
-                     model && model->get_avatarData() != nullptr);
-            }
-        }
     }
 
     bool Open(HMUI::FlowCoordinator* parent, std::function<GameObject*(Transform*)> preview) {
@@ -197,11 +164,6 @@ namespace BeatCam::AvatarMenu {
                 flow = BSML::Helpers::CreateFlowCoordinator<AvatarFlow*>();
                 flow->view = BSML::Helpers::CreateViewController<AvatarView*>();
                 flow->left = BSML::Helpers::CreateViewController();
-                try {
-                    LogGameAvatars();
-                } catch (std::exception const& error) {
-                    WARNING("Could not log the game's avatars: {}", error.what());
-                }
             }
             showPreview = std::move(preview);
             parent->PresentFlowCoordinator(flow.ptr(), nullptr, HMUI::ViewController::AnimationDirection::Horizontal, false, false);
@@ -249,7 +211,7 @@ namespace BeatCam {
 
     void AvatarFlow::BackButtonWasPressed(HMUI::ViewController*) {
         using namespace AvatarMenu;
-        if (!active) return;  // already on the way out
+        if (!active) return;
         SaveScale();
         active = false;
         ClosePreview();

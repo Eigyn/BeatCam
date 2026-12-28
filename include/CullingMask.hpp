@@ -34,7 +34,7 @@ namespace BeatCam {
         // shortcut: ForceCustomNotes shows the normal notes; Camera2's custom-note layer is the
         // HMD-only layer on Quest. Revisit with a Quest custom notes mod that marks its notes.
         if (v.notes != NoteVisibility::Hidden) m |= Bit(Layer::Notes);
-        if (v.avatar != AvatarVisibility::Hidden) {
+        if (!v.excludeAvatars && v.avatar != AvatarVisibility::Hidden) {
             m |= Bit(Layer::Avatar);
             bool const firstPersonModel = c.type == CameraType::FirstPerson && v.avatar != AvatarVisibility::ForceVisibleInFP;
             m |= Bit(firstPersonModel ? Layer::FirstPerson : Layer::ThirdPerson);

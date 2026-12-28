@@ -38,6 +38,7 @@ namespace BeatCam {
             bool debris = true;
             bool ui = true;
             AvatarVisibility avatar = AvatarVisibility::Visible;
+            bool excludeAvatars = false;
             bool floor = true;
             bool cutParticles = true;
             NoteVisibility notes = NoteVisibility::Visible;

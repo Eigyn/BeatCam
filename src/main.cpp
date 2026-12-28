@@ -1,6 +1,8 @@
 #include <exception>
 #include <string>
 
+#include "Avatar.hpp"
+#include "BeatSaber/BeatAvatarSDK/BeatAvatarVisualController.hpp"
 #include "CullingMask.hpp"
 #include "GlobalNamespace/AudioTimeSyncController.hpp"
 #include "GlobalNamespace/BeatmapCharacteristicSO.hpp"
@@ -71,6 +73,7 @@ MAKE_HOOK_MATCH_NO_CATCH(GameplayCoreInstaller_InstallBindings, &GlobalNamespace
 MAKE_HOOK_MATCH_NO_CATCH(MainFlowCoordinator_DidActivate, &GlobalNamespace::MainFlowCoordinator::DidActivate, void,
                          GlobalNamespace::MainFlowCoordinator* self, bool firstActivation, bool addedToHierarchy, bool screenSystemEnabling) {
     MainFlowCoordinator_DidActivate(self, firstActivation, addedToHierarchy, screenSystemEnabling);
+    Guarded("Starting the avatar", [] { BeatCam::Avatar::Start(); });
     Guarded("Starting the menu cameras", [] { BeatCam::RestoreMenuOutput(); });
 }
 
@@ -87,6 +90,12 @@ MAKE_HOOK_MATCH_NO_CATCH(SceneManager_Internal_ActiveSceneChanged, &UnityEngine:
         INFO("Menu scene {} is active", name);
         BeatCam::RestoreMenuOutputWhenReady();
     });
+}
+
+MAKE_HOOK_MATCH_NO_CATCH(BeatAvatarVisualController_Awake, &BeatSaber::BeatAvatarSDK::BeatAvatarVisualController::Awake, void,
+                         BeatSaber::BeatAvatarSDK::BeatAvatarVisualController* self) {
+    BeatAvatarVisualController_Awake(self);
+    Guarded("Noticing an avatar", [&] { BeatCam::Avatar::Woke(self); });
 }
 
 // Every screen the game shows, including other mods' BSML screens, gets its default-layer
@@ -144,6 +153,7 @@ MOD_EXPORT_FUNC void late_load() noexcept {
     INSTALL_HOOK(hookLogger, FlyingScoreEffect_InitAndPresent);
     INSTALL_HOOK(hookLogger, SceneManager_Internal_ActiveSceneChanged);
     INSTALL_HOOK(hookLogger, ViewController_Activate);
+    INSTALL_HOOK(hookLogger, BeatAvatarVisualController_Awake);
     BeatCam::Settings::Register();
     INFO("BeatCam loaded, version {}", VERSION);
 }

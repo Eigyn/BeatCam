@@ -480,25 +480,31 @@ namespace BeatCam::Settings {
             auto name = std::make_shared<std::string>(std::move(initial));
             BSML::parse_and_construct("<modal-keyboard/>", panel);
             auto keyboard = panel->GetComponentInChildren<BSML::ModalKeyboard*>(true);
-            auto field = Panel(panel, .10f, .48f, .90f, .70f);
-            auto surface = BSML::Lite::CreateImage(field, BSML::Utilities::ImageResources::GetWhitePixel());
-            Place(surface->get_rectTransform().ptr(), 0, 0, 1, 1);
-            surface->set_color(Color(.22f, .30f, .40f, .78f));
-            surface->set_raycastTarget(true);
-            auto edit = field->get_gameObject()->AddComponent<UI::Button*>();
-            edit->set_targetGraphic(surface);
+            keyboard->modalView->dismissOnBlockerClicked = true;
+            auto rename = [name, error](StringW text) {
+                *name = Trim(text);
+                error->set_text("");
+            };
+            auto field = BSML::Lite::CreateStringSetting(panel, "Enter a name", *name, rename);
+            Place(field->get_transform().cast<RectTransform>(), .10f, .48f, .90f, .70f);
+            field->_textView->set_richText(false);
+            // The game's keyboard types straight into the field and can't cancel, so a button over it opens BSML's.
+            field->_useGlobalKeyboard = false;
+            auto cover = BSML::Lite::CreateImage(field, BSML::Utilities::ImageResources::GetWhitePixel());
+            Place(cover->get_rectTransform().ptr(), 0, 0, 1, 1);
+            cover->set_color(Color(0, 0, 0, 0));
+            cover->set_raycastTarget(true);
+            if (field->_clearSearchButton) field->_clearSearchButton->get_transform()->SetAsLastSibling();
             std::function<void()> openKeyboard = [this, name, keyboard] {
                 keyboard->modalView->Show();
                 keyboard->SetText(*name);
                 MoveCanvasesToUI(center);
             };
-            edit->get_onClick()->AddListener(custom_types::MakeDelegate<Events::UnityAction*>(openKeyboard));
-            auto nameText = Label(field, name->empty() ? "Enter a name" : *name, 3.6f, .06f, 0, .94f, 1);
-            nameText->set_enableWordWrapping(false);
-            keyboard->onEnter = [name, nameText, error](StringW text) {
-                *name = Trim(text);
-                nameText->set_text(name->empty() ? "Enter a name" : *name);
-                error->set_text("");
+            cover->get_gameObject()->AddComponent<UI::Button*>()->get_onClick()->AddListener(
+                custom_types::MakeDelegate<Events::UnityAction*>(openKeyboard));
+            keyboard->onEnter = [name, field, rename](StringW text) {
+                rename(text);
+                field->set_text(*name);
             };
             Button(root, "Cancel", .16f, .05f, .47f, .22f, [this] { if (modal) modal->Hide(); });
             return {panel, std::move(name), error};
@@ -737,7 +743,7 @@ namespace BeatCam::Settings {
             if (CameraTab(subTab[int(Page::Cameras)]) == CameraTab::Visibility)
                 RowButton(rows, "Avatar Settings",
                           "Wear your Beat Saber avatar, and choose which parts of it the headset and the cameras show.",
-                          [this] { OpenAvatarSettings(); });
+                          [this] { OpenAvatarSettings(); }, true);
             auto const camera = CurrentCamera();
             if (!camera) {
                 RowText(rows, "Add a camera to start.");
@@ -860,6 +866,8 @@ namespace BeatCam::Settings {
                            size_t(camera->visible.walls), [](auto& c, size_t i) { c.visible.walls = WallVisibility(i); });
                     choose("Notes", "Custom notes currently looks the same as Visible.", {"Hidden", "Visible", "Custom notes"},
                            size_t(camera->visible.notes), [](auto& c, size_t i) { c.visible.notes = NoteVisibility(i); });
+                    toggle("Exclude Avatars", "Prevent this camera from seeing any avatars or avatar parts.", camera->visible.excludeAvatars,
+                           [](auto& c, auto v) { c.visible.excludeAvatars = v; });
                     toggle("Sabers", "Show the sabers.", camera->visible.sabers, [](auto& c, auto v) { c.visible.sabers = v; });
                     toggle("Debris", "Show the halves of cut notes.", camera->visible.debris, [](auto& c, auto v) { c.visible.debris = v; });
                     toggle("Cut particles", "Show the sparks when a note is cut.", camera->visible.cutParticles,
