@@ -11,7 +11,6 @@
 #include <random>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <vector>
 
 #include "Avatar.hpp"
@@ -368,13 +367,10 @@ namespace BeatCam {
             cam->set_cullingMask(BuildCullingMask(main->get_cullingMask(), c));
         }
 
-        // In drawing order: low layers first and equal layers by name, as CamerasFor orders a scene.
         std::vector<View*> ByLayer(std::list<View>& views) {
             std::vector<View*> order;
             for (auto& v : views) order.push_back(&v);
-            std::ranges::sort(order, [](auto a, auto b) {
-                return std::tie(a->config.layer, a->config.name) < std::tie(b->config.layer, b->config.name);
-            });
+            std::ranges::sort(order, DrawsBefore, [](auto v) -> auto const& { return v->config; });
             return order;
         }
 
@@ -613,7 +609,7 @@ namespace BeatCam {
             auto const [width, height] = MonitorSize(state.monitorConfig);
             std::vector<PreviewLayer> layers;
             for (auto view : ByLayer(state.monitorViews))
-                layers.push_back({view->texture.ptr(), view->layer, view->config.name, view->config.name == state.selected});
+                layers.push_back({view->texture.ptr(), view->layer, view->config.name});
             state.monitor->SetLayers(layers, width, height, PortraitGuides(state.monitorConfig));
         }
 
@@ -780,6 +776,8 @@ namespace BeatCam {
                                              CreateMenuView(state->main.ptr(), camera, TextureRect(camera, width, height), false)));
             state->monitor = std::make_unique<PreviewScreen>(parent);
             state->monitor->PullForward(kPreviewForward);
+            state->monitor->ShowNames(config.cameraNames);
+            state->monitor->Highlight(selected);
             auto const head = state->output.head->get_position();
             auto const at = parent->get_position();
             INFO("Settings preview screen is {:.2f} m from the head before moving {:.2f} m closer", std::hypot(at.x - head.x, at.z - head.z),
@@ -821,6 +819,24 @@ namespace BeatCam {
             menuPreview->state->monitor->Highlight(name);
         });
     }
+
+    void ShowPreviewGrip(std::string const& name, std::optional<CanvasLayout::Grip> grip) {
+        Guard("Lighting up a camera's frame", [&] {
+            if (menuPreview && menuPreview->state->monitor) menuPreview->state->monitor->ShowGrip(name, grip);
+        });
+    }
+
+    void ShowPreviewNames(bool show) {
+        Guard("Showing the camera names", [&] {
+            if (menuPreview && menuPreview->state->monitor) menuPreview->state->monitor->ShowNames(show);
+        });
+    }
+
+    RectTransform* CameraPreviewFrame() {
+        return menuPreview && menuPreview->state->monitor ? menuPreview->state->monitor->Frame() : nullptr;
+    }
+
+    bool MenuCameraGizmoAimed() { return menuPreview && menuPreview->state->gizmo && menuPreview->state->gizmo->IsAimed(); }
 
     bool MoveMenuOutputCamera(CameraConfig const& camera) {
         bool moved = false;

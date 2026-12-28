@@ -3,6 +3,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "Canvas.hpp"
@@ -68,6 +69,11 @@ namespace BeatCam {
         float targetPos[3] = {0, 0, 0};
         float targetRot[3] = {0, 0, 0};
     };
+
+    // The drawing order: low layers first, and equal ones by name.
+    inline bool DrawsBefore(CameraConfig const& a, CameraConfig const& b) {
+        return std::tie(a.layer, a.name) < std::tie(b.layer, b.name);
+    }
 
     std::optional<CameraConfig> ParseCamera(std::string const& name, std::string const& json, std::string* error);
     // Writes only what changed into json, so the file keeps the Camera2 settings BeatCam doesn't know.

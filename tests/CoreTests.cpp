@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <string>
 
+#include "AreaHistory.hpp"
 #include "AvatarSettings.hpp"
 #include "CameraConfig.hpp"
 #include "CullingMask.hpp"
@@ -419,6 +420,70 @@ static void CanvasTests() {
           "a one-pixel gap, or nothing over it, leaves a camera showing");
 }
 
+static void FrameDragTests() {
+    using namespace CanvasLayout;
+    constexpr Reach reach{.03f, .05f};
+    constexpr Area full{}, inset{.6f, .1f, .3f, .3f};
+    auto grip = [&](Area a, float x, float y) { return GripAt(a, x, y, reach); };
+    Check(grip(inset, .75f, .25f) == Grip{0, 0}, "the middle of a frame moves it");
+    Check(grip(inset, .61f, .25f) == Grip{-1, 0} && grip(inset, .89f, .25f) == Grip{1, 0} && grip(inset, .75f, .11f) == Grip{0, -1} &&
+              grip(inset, .75f, .39f) == Grip{0, 1},
+          "each edge resizes its own side");
+    Check(grip(inset, .61f, .11f) == Grip{-1, -1} && grip(inset, .89f, .39f) == Grip{1, 1}, "a corner takes both of its edges");
+    Check(grip(inset, .61f, .17f) == Grip{-1, 0} && grip(inset, .65f, .11f) == Grip{0, -1}, "a corner reaches no further along an edge than into the frame");
+    Check(grip(inset, .595f, .25f) == Grip{-1, 0} && !grip(inset, .55f, .25f), "just outside an edge still grips it");
+    Check(grip({.5f, .5f, .05f, .05f}, .525f, .525f) == Grip{0, 0}, "the smallest frame keeps a middle");
+
+    auto pick = [&](std::vector<Area> frames, std::optional<size_t> selected, float x, float y) {
+        auto const picked = PickFrame(frames, selected, x, y, reach);
+        return picked ? int(picked->index) : -1;
+    };
+    Check(pick({full, inset}, 0, .75f, .25f) == 1 && pick({full, inset}, 1, .3f, .8f) == 0, "the picture under the pointer is picked");
+    Check(pick({full, inset}, 0, .895f, .39f) == 1, "an inset's corner goes before the selected camera behind it");
+    Check(pick({inset, full}, 1, .75f, .25f) == 0 && pick({inset, full}, 0, .3f, .8f) == 1, "a frame behind a bigger one can be picked");
+    Check(pick({full, full}, 0, .5f, .5f) == 0 && pick({full, full}, 1, .5f, .5f) == 1 && pick({full, full}, {}, .5f, .5f) == 1,
+          "of equal frames the selected one is picked, or else the top one");
+    Check(pick({{0, 0, .5f, .5f}, {.4f, .4f, .5f, .5f}}, 0, .45f, .45f) == 1, "where two frames overlap, the top one is picked");
+    Check(pick({inset}, 0, .2f, .8f) == -1 && pick({}, {}, .5f, .5f) == -1, "nothing is picked off the frames");
+
+    auto is = [](Area a, float x, float y, float w, float h) { return Near(a.x, x) && Near(a.y, y) && Near(a.width, w) && Near(a.height, h); };
+    Check(is(Drag(inset, {0, 0}, -.204f, .1f), .4f, .2f, .3f, .3f), "dragging the middle moves in hundredths");
+    Check(is(Drag(inset, {0, 0}, 1, -1), .7f, 0, .3f, .3f), "a moved frame stops at the canvas's edges at its size");
+    Check(is(Drag(inset, {-1, 0}, -.2f, .5f), .4f, .1f, .5f, .3f), "the left edge moves alone, and only sideways");
+    Check(is(Drag(inset, {1, 0}, .05f, .5f), .6f, .1f, .35f, .3f) && is(Drag(inset, {0, 1}, .5f, .2f), .6f, .1f, .3f, .5f) &&
+              is(Drag(inset, {0, -1}, .5f, .1f), .6f, .2f, .3f, .2f),
+          "so do the other edges");
+    Check(is(Drag(inset, {-1, 1}, -.1f, .1f), .5f, .1f, .4f, .4f), "a corner resizes both ways, the one across from it held");
+    Check(is(Drag(inset, {1, 1}, 2, 2), .6f, .1f, .4f, .9f) && is(Drag(inset, {-1, -1}, -2, -2), 0, 0, .9f, .4f), "a resize stops at the canvas's edges");
+    Check(is(Drag(inset, {-1, 0}, 1, 0), .85f, .1f, kMinSize, .3f) && is(Drag(inset, {1, 0}, -1, 0), .6f, .1f, kMinSize, .3f),
+          "and at the smallest size, the other edge held");
+    constexpr Area thirds{.3333f, 0, .3333f, .5f};
+    Check(Drag(thirds, {0, 0}, .004f, 0) == thirds && Drag(thirds, {1, 0}, 0, .3f) == thirds, "a frame off the steps stays put until it moves");
+    Check(is(Drag(thirds, {0, 0}, .1f, 0), .43f, 0, .3333f, .5f), "and moves onto them");
+}
+
+static void AreaHistoryTests() {
+    using CanvasLayout::Area;
+    Area const a{0, 0, .1f, .1f}, b{0, 0, .2f, .2f}, c{0, 0, .3f, .3f};
+    AreaHistory history;
+    Check(!history.ToUndo() && !history.ToRedo(), "a fresh history has nothing to undo or redo");
+    history.Add({"One", a, b});
+    history.Add({"Two", b, c});
+    Check(history.ToUndo()->camera == "Two" && history.ToUndo()->before == b && !history.ToRedo(), "the last edit is undone first");
+    history.Undone();
+    Check(history.ToUndo()->camera == "One" && history.ToRedo()->camera == "Two" && history.ToRedo()->after == c, "an undone edit can be redone");
+    history.Redone();
+    Check(history.ToUndo()->camera == "Two" && !history.ToRedo(), "a redone edit can be undone again");
+    history.Undone();
+    history.Add({"Three", a, c});
+    Check(history.ToUndo()->camera == "Three" && !history.ToRedo(), "a new edit drops the undone ones");
+    history.Rename("One", "Uno");
+    history.Undone();
+    Check(history.ToUndo()->camera == "Uno" && history.ToRedo()->camera == "Three", "edits follow a renamed camera");
+    history.Prune([](std::string const& name) { return name != "Uno"; });
+    Check(!history.ToUndo() && history.ToRedo()->camera == "Three", "a deleted camera's edits go, and the rest keep their place");
+}
+
 static void PoseMathTests() {
     using namespace PoseMath;
     struct V { float x, y, z; };
@@ -527,6 +592,8 @@ int main() {
     MediaClockTests();
     FramePacerTests();
     CanvasTests();
+    FrameDragTests();
+    AreaHistoryTests();
     PoseMathTests();
     CameraConfigTests();
     CameraStyleTests();

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <filesystem>
 #include <string_view>
-#include <tuple>
 
 #include "Config.hpp"
 #include "JsonFile.hpp"
@@ -396,8 +395,7 @@ namespace BeatCam {
         auto active = setup.scenes.customScenes.find(selectedCustomScene);
         auto cameras = active == setup.scenes.customScenes.end() ? std::vector<CameraConfig>{} : select(active->second);
         if (cameras.empty()) cameras = select(ResolveCameras(setup.scenes, candidates, names));
-        // Equal layers draw in name order, as the settings preview stacks them.
-        std::ranges::sort(cameras, [](auto const& a, auto const& b) { return std::tie(a.layer, a.name) < std::tie(b.layer, b.name); });
+        std::ranges::sort(cameras, DrawsBefore);
         return cameras;
     }
 }

@@ -1,9 +1,11 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
 
+#include "Canvas.hpp"
 #include "RenderBridge.hpp"
 #include "UnityEngine/GameObject.hpp"
 #include "UnityEngine/Quaternion.hpp"
@@ -17,7 +19,6 @@ namespace BeatCam {
         FrameLayer rect;
         // Set: the camera's area gets an outline and this label, drawn over every layer.
         std::string name = {};
-        bool highlight = false;
     };
 
     // Displays a texture or a back-to-front composition on an HMD-only surface.
@@ -40,10 +41,18 @@ namespace BeatCam {
         // if there is one. Rebuilds nothing. False if the screen shows no such layer.
         bool MoveLayer(std::string const& name, FrameLayer const& rect, UnityEngine::Texture* texture = nullptr);
         void Highlight(std::string const& name);
+        void ShowGrip(std::string const& name, std::optional<CanvasLayout::Grip> grip);
+        void ShowNames(bool show);
+        UnityEngine::RectTransform* Frame() const { return frame ? frame.ptr() : nullptr; }
 
        private:
         void ClearImages();
+        void PaintOutlines();
         SafePtrUnity<UnityEngine::GameObject> screen;
+        SafePtrUnity<UnityEngine::RectTransform> frame;
+        std::string highlighted, gripped;
+        std::optional<CanvasLayout::Grip> grip;
+        bool showNames = true;
         // From SetLayers: the frame's size and each named layer's picture and outline.
         struct Placed {
             SafePtrUnity<UnityEngine::RectTransform> picture, outline;

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -35,6 +37,7 @@ namespace BeatCam::CanvasLayout {
     // A camera's part of the canvas as fractions of it, x and y from the lower-left corner.
     struct Area {
         float x = 0, y = 0, width = 1, height = 1;
+        bool operator==(Area const&) const = default;
     };
     inline constexpr float kMinSize = .05f;
 
@@ -61,6 +64,74 @@ namespace BeatCam::CanvasLayout {
         a = Fit(a);
         a.width = Clamp(width, kMinSize, 1 - a.x);
         a.height = Clamp(height, kMinSize, 1 - a.y);
+        return a;
+    }
+
+    struct Grip {
+        int x = 0, y = 0;  // -1: left or bottom edge, 1: right or top, both 0: the middle
+        bool operator==(Grip const&) const = default;
+    };
+
+    struct Reach {
+        float x, y;
+    };
+    inline constexpr float kReachOutside = 1.f / 3;
+
+    constexpr std::optional<int> GripSide(float at, float size, float reach) {
+        float const inside = std::min(reach, size / 4), outside = reach * kReachOutside;
+        if (at < -outside || at > size + outside) return std::nullopt;
+        return at < inside ? -1 : at > size - inside ? 1 : 0;
+    }
+
+    constexpr std::optional<Grip> GripAt(Area a, float x, float y, Reach reach) {
+        auto const h = GripSide(x - a.x, a.width, reach.x), v = GripSide(y - a.y, a.height, reach.y);
+        if (!h || !v) return std::nullopt;
+        return Grip{*h, *v};
+    }
+
+    constexpr bool Within(Area inner, Area outer) {
+        constexpr float slack = 1e-4f;
+        return inner.x >= outer.x - slack && inner.x + inner.width <= outer.x + outer.width + slack &&
+               inner.y >= outer.y - slack && inner.y + inner.height <= outer.y + outer.height + slack;
+    }
+
+    struct PickedFrame {
+        size_t index;
+        Grip grip;
+    };
+
+    // frames: in drawing order. The top one is picked, or one within it, as outlines show through pictures.
+    constexpr std::optional<PickedFrame> PickFrame(std::span<Area const> frames, std::optional<size_t> selected, float x, float y,
+                                                   Reach reach) {
+        std::optional<PickedFrame> picked;
+        for (size_t i = frames.size(); i-- > 0;) {
+            auto const grip = GripAt(frames[i], x, y, reach);
+            if (!grip) continue;
+            if (picked) {
+                auto const& top = frames[picked->index];
+                if (!Within(frames[i], top) || (Within(top, frames[i]) && selected != i)) continue;
+            }
+            picked = PickedFrame{i, *grip};
+        }
+        return picked;
+    }
+
+    inline float Step(float from, float by) { return std::abs(by) < .005f ? from : std::round((from + by) * 100) / 100; }
+
+    inline Area Drag(Area a, Grip grip, float dx, float dy) {
+        a = Fit(a);
+        if (grip == Grip{}) return Move(a, Step(a.x, dx), Step(a.y, dy));
+        auto pull = [](float& low, float& size, int side, float by) {
+            float const high = low + size;
+            if (side < 0) {
+                low = Clamp(Step(low, by), 0, high - kMinSize);
+                size = high - low;
+            } else if (side > 0) {
+                size = Clamp(Step(high, by), low + kMinSize, 1) - low;
+            }
+        };
+        pull(a.x, a.width, grip.x, dx);
+        pull(a.y, a.height, grip.y, dy);
         return a;
     }
 

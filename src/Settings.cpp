@@ -7,23 +7,25 @@
 #include <format>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
+#include "AreaHistory.hpp"
 #include "AvatarMenu.hpp"
 #include "CameraStore.hpp"
 #include "Config.hpp"
 #include "CullingMask.hpp"
 #include "GlobalNamespace/MainSettingsMenuViewController.hpp"
 #include "HMUI/FlowCoordinator.hpp"
-#include "HMUI/SegmentedControlCell.hpp"
 #include "HMUI/TextSegmentedControl.hpp"
-#include "HMUI/TextSegmentedControlCell.hpp"
 #include "HMUI/ViewController.hpp"
+#include "Icons.hpp"
 #include "Microphone.hpp"
+#include "PreviewEditor.hpp"
 #include "Recording.hpp"
 #include "SpectatorCamera.hpp"
 #include "Studio.hpp"
@@ -31,21 +33,15 @@
 #include "UiKit.hpp"
 #include "UnityEngine/Canvas.hpp"
 #include "UnityEngine/Events/UnityAction.hpp"
-#include "UnityEngine/RectOffset.hpp"
 #include "UnityEngine/RectTransform.hpp"
 #include "UnityEngine/Resources.hpp"
 #include "UnityEngine/SceneManagement/Scene.hpp"
-#include "UnityEngine/Sprite.hpp"
-#include "UnityEngine/Texture2D.hpp"
 #include "UnityEngine/Time.hpp"
-#include "UnityEngine/UI/ContentSizeFitter.hpp"
-#include "UnityEngine/UI/HorizontalLayoutGroup.hpp"
 #include "UnityEngine/UI/LayoutElement.hpp"
 #include "UnityEngine/UI/Toggle.hpp"
 #include "XrCapture.hpp"
 #include "bsml/shared/BSML-Lite.hpp"
 #include "bsml/shared/BSML.hpp"
-#include "bsml/shared/BSML/Components/Backgroundable.hpp"
 #include "bsml/shared/BSML/Components/Keyboard/ModalKeyboard.hpp"
 #include "bsml/shared/BSML/Components/Settings/IncrementSetting.hpp"
 #include "bsml/shared/BSML/Components/Settings/SliderSetting.hpp"
@@ -88,33 +84,6 @@ namespace BeatCam::Settings {
     using CanvasLayout::PreviewMode;
 
     namespace {
-        // Draw the two lens icons once. The game's text font need not have a magnifier glyph.
-        Sprite* MagnifierIcon(bool magnified) {
-            static SafePtrUnity<Sprite> icons[2];
-            auto& icon = icons[magnified];
-            if (!icon) {
-                constexpr int size = 64;
-                ArrayW<Color> pixels(size * size);
-                for (int y = 0; y < size; ++y) {
-                    for (int x = 0; x < size; ++x) {
-                        float const dx = x - 25.f, dy = y - 38.f;
-                        float const lens = std::abs(std::hypot(dx, dy) - 19) - 2.8f;
-                        float const t = std::clamp((dx - dy) * .5f, 13.f, 31.f);
-                        float const handle = std::hypot(dx - t, dy + t) - 3.5f;
-                        float mark = std::max(std::abs(dx) - 10, std::abs(dy) - 2);
-                        if (!magnified) mark = std::min(mark, std::max(std::abs(dy) - 10, std::abs(dx) - 2));
-                        float const alpha = std::clamp(.5f - std::min({lens, handle, mark}), 0.f, 1.f);
-                        pixels[y * size + x] = Color(1, 1, 1, alpha);
-                    }
-                }
-                auto texture = Texture2D::New_ctor(size, size);
-                texture->SetPixels(pixels);
-                texture->Apply();
-                icon = BSML::Utilities::LoadSpriteFromTexture(texture);
-            }
-            return icon.ptr();
-        }
-
         enum class Page { Cameras, Scenes, Canvas, Recording, Scripts };
         enum class CameraTab { General, Placement, Visibility, Smoothing, Display };
         enum class SceneTab { Scenes, Custom };
@@ -237,10 +206,19 @@ namespace BeatCam::Settings {
         // A slider drag takes effect at once but is saved only when it settles: writing the file and redoing
         // textures and previews at every step would stutter. Either the selected camera's area or a volume.
         std::optional<CanvasLayout::Area> dragArea;
-        bool dragResized = false;
         int Config::* dragVolume = nullptr;
         int dragPercent = 0;
         float dragSettle = 0;  // seconds left
+        struct Grab {
+            CanvasLayout::Grip grip;
+            CanvasLayout::Area from;
+            Vector2 at;
+            bool moved = false;
+        };
+        std::optional<Grab> grab;
+        std::unique_ptr<PreviewEditor> editor;
+        AreaHistory history;
+        SafePtrUnity<BSML::CustomListTableData> cameraRows;
         SafePtrUnity<BSML::ModalView> modal;
         CameraSetup setup;
         Config config;
@@ -273,6 +251,7 @@ namespace BeatCam::Settings {
             // Camera files added or removed outside the menu: the list's rows would pick by old positions.
             if (!std::ranges::equal(before.cameras, setup.cameras, {}, &CameraConfig::name, &CameraConfig::name))
                 rebuildList = rebuildPreview = true;
+            history.Prune([this](std::string const& name) { return std::ranges::contains(setup.cameras, name, &CameraConfig::name); });
             if (!CurrentCamera()) {
                 selected = setup.cameras.empty() ? "" : setup.cameras.front().name;
                 if (setup.cameras.empty()) previewMode = PreviewMode::All;
@@ -353,11 +332,110 @@ namespace BeatCam::Settings {
 
         // Once a drag settles, and before anything else changes or reloads what it edits.
         void SaveDrag() {
+            grab.reset();
             if (auto const volume = std::exchange(dragVolume, nullptr))
                 ChangeOutput([volume, percent = dragPercent](Config& c) { c.*volume = percent; });
             if (!dragArea) return;
             auto const area = *std::exchange(dragArea, std::nullopt);
-            ChangeCamera([area](CameraConfig& c) { c.viewRect = area; }, !std::exchange(dragResized, false));
+            auto const camera = CurrentCamera();
+            if (!camera || area == CanvasLayout::Fit(camera->viewRect)) return;
+            auto const before = camera->viewRect;
+            if (SaveArea(area)) history.Add({selected, before, area});
+        }
+
+        bool SaveArea(CanvasLayout::Area area) {
+            return ChangeCamera([area](CameraConfig& c) { c.viewRect = area; }, true);
+        }
+
+        void DragTo(CanvasLayout::Area area) {
+            auto const camera = CurrentCamera();
+            if (!camera) return;
+            dragArea = area;
+            auto shown = *camera;
+            shown.viewRect = area;
+            PreviewCameraArea(Monitored(std::move(shown)));
+        }
+
+        void SelectWithRow(std::string const& name) {
+            if (name == selected) return;
+            Select(name);
+            auto const it = std::ranges::find(setup.cameras, name, &CameraConfig::name);
+            if (rebuildList || !cameraRows || it == setup.cameras.end()) return;
+            int const row = int(it - setup.cameras.begin());
+            cameraRows->tableView->SelectCellWithIdx(row, false);
+            cameraRows->tableView->ScrollToCellWithIdx(row, HMUI::TableView::ScrollPositionType::Center, false);
+        }
+
+        void StepHistory(bool redo) {
+            SaveDrag();
+            auto const next = redo ? history.ToRedo() : history.ToUndo();
+            if (!next) return;
+            auto const edit = *next;
+            SelectWithRow(edit.camera);
+            if (!SaveArea(redo ? edit.after : edit.before)) return;
+            if (redo) history.Redone();
+            else history.Undone();
+            RefreshDisplay();
+        }
+
+        void ToggleCameraNames() {
+            ChangeOutput([show = !config.cameraNames](Config& c) { c.cameraNames = show; });
+            ShowPreviewNames(config.cameraNames);
+        }
+
+        void UpdateEditor() {
+            auto const frame = previewOpen ? CameraPreviewFrame() : nullptr;
+            if (!editor) {
+                if (!frame) return;
+                editor = std::make_unique<PreviewEditor>(PreviewEditor::Actions{
+                    [this] { StepHistory(false); }, [this] { StepHistory(true); }, [this] { ToggleCameraNames(); }});
+            }
+            editor->Follow(frame);
+            editor->ShowState(history.ToUndo(), history.ToRedo(), config.cameraNames);
+            auto const at = editor->Aim();
+            if (grab) {
+                if (!editor->Held()) SaveDrag();
+                else if (at) DragGrab(*at);
+                return;
+            }
+
+            bool const pressed = editor->TakePress();
+            // Nothing to pick on a magnified camera, which isn't where it sits on the canvas.
+            std::vector<CameraConfig const*> cameras;
+            if (at && previewMode != PreviewMode::Magnified && !MenuCameraGizmoAimed())
+                for (auto const& camera : setup.cameras)
+                    if (previewMode == PreviewMode::All || camera.name == selected) cameras.push_back(&camera);
+            std::ranges::sort(cameras, DrawsBefore, [](auto camera) -> auto const& { return *camera; });
+            std::vector<CanvasLayout::Area> areas;
+            std::optional<size_t> current;
+            for (auto camera : cameras) {
+                if (camera->name == selected) current = areas.size();
+                areas.push_back(CanvasLayout::Fit(camera->name == selected ? dragArea.value_or(camera->viewRect) : camera->viewRect));
+            }
+            auto const picked = at ? CanvasLayout::PickFrame(areas, current, at->x, at->y, editor->EdgeReach()) : std::nullopt;
+            if (!picked) {
+                ShowPreviewGrip("", std::nullopt);
+                return;
+            }
+            std::string const name = cameras[picked->index]->name;
+            ShowPreviewGrip(name, picked->grip);
+            if (!pressed) return;
+            SaveDrag();
+            SelectWithRow(name);
+            grab = Grab{picked->grip, areas[picked->index], *at};
+        }
+
+        void DragGrab(Vector2 at) {
+            float const dx = at.x - grab->at.x, dy = at.y - grab->at.y;
+            // Pulling the trigger shakes the hand.
+            if (!grab->moved && std::max(std::abs(dx), std::abs(dy)) < .015f) return;
+            grab->moved = true;
+            if (grab->grip == CanvasLayout::Grip{} && grab->from == CanvasLayout::Area{})
+                Report("This camera fills the canvas. Drag an edge or a corner to make it smaller first.");
+            auto const area = CanvasLayout::Drag(grab->from, grab->grip, dx, dy);
+            if (area == dragArea.value_or(grab->from)) return;
+            DragTo(area);
+            RefreshDisplay();
         }
 
         // Call before the selection or page changes: a drag or the handle saves to the selected camera.
@@ -572,6 +650,7 @@ namespace BeatCam::Settings {
                     form.error->set_text("The camera could not be renamed.");
                     return;
                 }
+                history.Rename(oldName, name);
                 RemoveDialog();
                 selected = name;
                 Report("");
@@ -625,11 +704,11 @@ namespace BeatCam::Settings {
                 icon->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_ignoreLayout(true);
                 icon->set_sizeDelta(Vector2(5.5f, 5.5f));
                 // Match the curved button surface. A flat RawImage drifts away on the side panel.
-                auto image = BSML::Lite::CreateImage(icon, MagnifierIcon(magnified));
+                auto image = BSML::Lite::CreateImage(icon, Icons::Magnifier(magnified));
                 Place(image->get_rectTransform().ptr(), 0, 0, 1, 1);
                 image->set_raycastTarget(false);
             }
-            List(Panel(root, .02f, .03f, .66f, .82f), names, hasCamera ? int(picked - setup.cameras.begin()) : -1, [this](int index) {
+            cameraRows = List(Panel(root, .02f, .03f, .66f, .82f), names, hasCamera ? int(picked - setup.cameras.begin()) : -1, [this](int index) {
                 if (index >= 0 && size_t(index) < setup.cameras.size()) Select(setup.cameras[index].name);
             });
             moveDisplay->set_interactable(hasCamera);
@@ -689,6 +768,7 @@ namespace BeatCam::Settings {
         // There is only one preview, so a menu closes it only while it is its own.
         void ClosePreview() {
             if (std::exchange(previewOpen, false)) CloseCameraPreview();
+            if (editor) editor->Follow(nullptr);
         }
 
         void OpenAvatarSettings() {
@@ -845,13 +925,9 @@ namespace BeatCam::Settings {
                             auto camera = CurrentCamera();
                             if (refreshingDisplay || !camera) return;
                             auto const a = CanvasLayout::Fit(dragArea.value_or(camera->viewRect));
-                            dragArea = i >= 2 ? CanvasLayout::Resize(a, i == 2 ? v : a.width, i == 3 ? v : a.height)
-                                              : CanvasLayout::Move(a, i == 0 ? v : a.x, i == 1 ? v : a.y);
-                            dragResized |= i >= 2;
+                            DragTo(i >= 2 ? CanvasLayout::Resize(a, i == 2 ? v : a.width, i == 3 ? v : a.height)
+                                          : CanvasLayout::Move(a, i == 0 ? v : a.x, i == 1 ? v : a.y));
                             dragSettle = .25f;
-                            auto shown = *camera;
-                            shown.viewRect = *dragArea;
-                            PreviewCameraArea(Monitored(std::move(shown)));
                             // A size moves where X and Y end, and a value past an edge snaps back.
                             if (i >= 2 || (i == 0 ? dragArea->x : dragArea->y) != v) RefreshDisplay();
                         });
@@ -1014,6 +1090,7 @@ namespace BeatCam::Settings {
                 if (ManualRecordingActive()) StopManualRecording();
                 bool const ok = ResetConfig() & ResetCameraSetup();  // both, even if one fails
                 selected.clear();  // Refresh selects the default camera
+                history = {};
                 RefreshAll();
                 Report(ok ? "All settings were reset to default." : "Some settings could not be reset. See BeatCam.log.");
                 return true;
@@ -1171,12 +1248,13 @@ namespace BeatCam {
     void SettingsView::LateUpdate() {
         if (!menu || !menu->active) return;
         try {
-            if ((menu->dragArea || menu->dragVolume) && (menu->dragSettle -= Time::get_unscaledDeltaTime()) < 0) menu->SaveDrag();
+            if ((menu->dragArea || menu->dragVolume) && !menu->grab && (menu->dragSettle -= Time::get_unscaledDeltaTime()) < 0) menu->SaveDrag();
             if (menu->outputSync >= 0 && (menu->outputSync -= Time::get_unscaledDeltaTime()) < 0) menu->SyncOutputNow();
             // The preview first: it resets the move handle that the center's button shows.
             if (menu->rebuildPreview) menu->BuildPreview();
             if (menu->rebuildList) menu->BuildCameraList();
             if (menu->rebuild) menu->Build();
+            menu->UpdateEditor();
         } catch (std::exception const& error) {
             ERROR("Could not build the BeatCam settings: {}", error.what());
             menu->Report("BeatCam settings could not be displayed.");

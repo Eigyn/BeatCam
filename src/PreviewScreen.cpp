@@ -109,13 +109,13 @@ namespace BeatCam {
             }
         }
 
-        Color OutlineColor(bool highlight) { return highlight ? Color(0, .75f, 1, 1) : Color(1, 1, 1, .6f); }
+        // PaintOutlines goes by the order of its children: AddFrame's edges, then the name.
+        constexpr int kNameChild = 4;
 
-        RectTransform* AddCameraOutline(Transform* frame, Rect area, std::string const& name, bool highlight) {
-            Color const color = OutlineColor(highlight);
+        RectTransform* AddCameraOutline(Transform* frame, Rect area, std::string const& name, bool showName) {
             auto rect = NewRect("BeatCam Preview Camera", frame);
             Anchor(rect, area);
-            AddFrame(rect, color, true);
+            AddFrame(rect, Color(1, 1, 1, 1), true);
             // Flat text: the menu's curved text bends onto the panel's surface, which drops the
             // preview's pull toward the viewer and leaves the label far from its outline.
             auto labelRect = NewRect("BeatCam Preview Camera Name", rect);
@@ -129,8 +129,8 @@ namespace BeatCam {
             label->set_fontSize(2.6f);
             label->set_text(name);
             label->set_alignment(TMPro::TextAlignmentOptions::TopLeft);
-            label->set_color(color);
             label->set_raycastTarget(false);
+            labelRect->get_gameObject()->SetActive(showName);
             return rect;
         }
     }
@@ -191,6 +191,7 @@ namespace BeatCam {
 
     void PreviewScreen::ClearImages() {
         named.clear();
+        grip.reset();
         auto parent = screen->get_transform();
         for (int i = parent->get_childCount() - 1; i >= 0; --i) {
             auto child = parent->GetChild(i)->get_gameObject();
@@ -205,6 +206,7 @@ namespace BeatCam {
         frameHeight = height;
         // The output's shape inside the screen, which on a menu panel has another shape.
         auto parent = NewRect("BeatCam Preview Frame", screen->get_transform());
+        frame = parent;
         auto aspect = parent->get_gameObject()->AddComponent<UI::AspectRatioFitter*>();
         aspect->set_aspectRatio(float(width) / height);
         aspect->set_aspectMode(UI::AspectRatioFitter::AspectMode::FitInParent);
@@ -220,7 +222,8 @@ namespace BeatCam {
         }
         // Over every picture, so a covered camera still shows where it sits.
         for (auto const& [area, layer, picture] : outlined)
-            named.try_emplace(layer->name, Placed{picture, AddCameraOutline(parent, area, layer->name, layer->highlight)});
+            named.try_emplace(layer->name, Placed{picture, AddCameraOutline(parent, area, layer->name, showNames)});
+        PaintOutlines();
         AddGuides(parent, guides);
     }
 
@@ -237,8 +240,37 @@ namespace BeatCam {
     }
 
     void PreviewScreen::Highlight(std::string const& name) {
-        for (auto const& [layer, placed] : named)
-            if (placed.outline)
-                for (auto part : placed.outline->GetComponentsInChildren<UI::Graphic*>()) part->set_color(OutlineColor(layer == name));
+        highlighted = name;
+        PaintOutlines();
+    }
+
+    void PreviewScreen::ShowGrip(std::string const& name, std::optional<CanvasLayout::Grip> held) {
+        if (held == grip && (!held || name == gripped)) return;
+        gripped = name;
+        grip = held;
+        PaintOutlines();
+    }
+
+    void PreviewScreen::ShowNames(bool show) {
+        showNames = show;
+        for (auto const& [name, placed] : named)
+            if (placed.outline) placed.outline->GetChild(kNameChild)->get_gameObject()->SetActive(show);
+    }
+
+    void PreviewScreen::PaintOutlines() {
+        for (auto const& [name, placed] : named) {
+            if (!placed.outline) continue;
+            Color const color = name == highlighted ? Color(0, .75f, 1, 1) : Color(1, 1, 1, .6f);
+            bool lit[kNameChild + 1]{};
+            if (grip && name == gripped) {
+                bool const whole = grip->x == 0 && grip->y == 0;
+                lit[0] = whole || grip->y > 0;
+                lit[1] = whole || grip->y < 0;
+                lit[2] = whole || grip->x < 0;
+                lit[3] = whole || grip->x > 0;
+            }
+            for (int i = 0; i <= kNameChild; ++i)
+                placed.outline->GetChild(i)->GetComponent<UI::Graphic*>()->set_color(lit[i] ? Color(1, .8f, .2f, 1) : color);
+        }
     }
 }

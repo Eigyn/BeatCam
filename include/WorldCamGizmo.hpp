@@ -34,6 +34,7 @@ namespace BeatCam {
         UnityEngine::Transform* Root() const { return root.ptr(); }
         UnityEngine::Pose Pose() const { return current; }
         void SetPose(UnityEngine::Pose pose);  // ignored while grabbed
+        bool IsAimed() const { return highlighted; }
         Change Update(Hands const& hands);
 
        private:

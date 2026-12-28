@@ -18,6 +18,7 @@ namespace BeatCam {
         int gameVolume = 100;        // percent, 0..100
         int microphoneVolume = 200;  // percent, 0..400: the headset mic records much quieter than the game
         PreviewVisibility preview = PreviewVisibility::Hidden;
+        bool cameraNames = true;
         bool portrait = false;  // the previews mark the canvas's middle 9:16, and BeatCam's videos are that part alone
         int width = 1280;       // the canvas, one of CanvasLayout::kSizes
         int height = 720;

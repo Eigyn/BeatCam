@@ -6,9 +6,13 @@
 #include "UnityEngine/MonoBehaviour.hpp"
 #include "UnityEngine/RenderTexture.hpp"
 #include "UnityEngine/Pose.hpp"
+#include "UnityEngine/RectTransform.hpp"
 #include "custom-types/shared/macros.hpp"
 #include <functional>
+#include <optional>
 #include <string>
+
+#include "Canvas.hpp"
 
 namespace BeatCam {
     struct SpectatorState;
@@ -29,12 +33,17 @@ namespace BeatCam {
     // While an area is dragged: only moves the picture, stretched until UpdateCameraPreview.
     void PreviewCameraArea(CameraConfig const& camera);
     void SelectPreviewCamera(std::string const& name);
+    void ShowPreviewGrip(std::string const& name, std::optional<CanvasLayout::Grip> grip);
+    void ShowPreviewNames(bool show);
+    // Look it up every frame: updates replace it, and it is null while the monitor is closed.
+    UnityEngine::RectTransform* CameraPreviewFrame();
     void CloseCameraPreview();
     void StopMenuPreviews();
     // False when the area's size changed, so the output needs SyncMenuOutput.
     bool MoveMenuOutputCamera(CameraConfig const& camera);
     // For the selected camera. onRelease gets the pose when the trigger is released.
     void SetMenuCameraGizmo(std::function<void(UnityEngine::Pose)> onRelease);
+    bool MenuCameraGizmoAimed();
 
     void OpenStudioPreview(UnityEngine::Transform* parent);
     void SetStudioPreviewPose(UnityEngine::Pose pose, float fov);

@@ -29,6 +29,7 @@ namespace BeatCam {
             set("gameVolume", c.gameVolume);
             set("microphoneVolume", c.microphoneVolume);
             set("preview", int(c.preview));
+            set("cameraNames", c.cameraNames);
             set("portrait", c.portrait);
             set("width", c.width);
             set("height", c.height);
@@ -79,6 +80,7 @@ namespace BeatCam {
             int preview = 0;
             ReadInt(doc, "preview", preview, 0, int(PreviewVisibility::MenusAndSongs));
             c.preview = PreviewVisibility(preview);
+            ReadBool(doc, "cameraNames", c.cameraNames);
             ReadBool(doc, "portrait", c.portrait);
             ReadInt(doc, "height", c.height, 240, 1440);
             ReadInt(doc, "fps", c.fps, 1, 60);  // YouTube and Twitch stop at 60
