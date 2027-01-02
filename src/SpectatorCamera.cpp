@@ -304,21 +304,17 @@ namespace Qamera2 {
             return {.5f - half, .5f + half};
         }
 
-        // Call after every Create: the texture's alpha is the game's glow, which a preview would draw as black.
-        uint32_t OpaqueName(RenderTexture* texture) {
-            auto const name = uint32_t(reinterpret_cast<uintptr_t>(static_cast<void*>(texture->GetNativeTexturePtr().m_value)));
-            RenderBridge::QueueIgnoreAlpha(name);
-            return name;
+        uint32_t NativeName(RenderTexture* texture) {
+            return uint32_t(reinterpret_cast<uintptr_t>(static_cast<void*>(texture->GetNativeTexturePtr().m_value)));
         }
 
-        std::pair<RenderTexture*, FrameLayer> CreateTexture(FrameLayer rect, bool capture) {
+        std::pair<RenderTexture*, FrameLayer> CreateTexture(FrameLayer rect) {
             // The game's bloom reads glow from alpha. In a format without alpha every pixel glows, and the picture is white.
             auto rt = RenderTexture::New_ctor(rect.width, rect.height, 24, RenderTextureFormat::ARGB32);
             rt->set_antiAliasing(1);  // an MSAA target has no single texture for the encoder to sample
             rt->set_useMipMap(false);
             rt->Create();
-            auto const name = OpaqueName(rt);
-            if (capture) rect.texture = name;
+            rect.texture = NativeName(rt);
             rect.linear = QualitySettings::get_activeColorSpace() == ColorSpace::Linear;
             return {rt, rect};
         }
@@ -471,12 +467,15 @@ namespace Qamera2 {
         void RenderView(View& v) {
             if (!v.texture->IsCreated()) {
                 v.texture->Create();
-                auto const name = OpaqueName(v.texture.ptr());
-                if (v.layer.texture) v.layer.texture = name;
+                v.layer.texture = NativeName(v.texture.ptr());
             }
             Avatar::ShowTo(v.config.type == CameraType::FirstPerson ? AvatarViewer::FirstPerson : AvatarViewer::Positionable);
             if (v.config.visible.excludeAvatars) Avatar::HideAll();
+            // Unity runs the game's bloom straight from the target texture, so its glow must be readable until that is done.
+            // Previews must not read it after: they would draw everything that doesn't glow as black.
+            RenderBridge::QueueOpaque(v.layer.texture, false);
             v.camera->Render();
+            RenderBridge::QueueOpaque(v.layer.texture, true);
             Avatar::Unhide();
             Avatar::ShowTo(AvatarViewer::Headset);
         }
@@ -517,7 +516,7 @@ namespace Qamera2 {
             state.studioViews.clear();
         }
 
-        View CreateMenuView(Camera* main, CameraConfig const& config, FrameLayer rect, bool capture) {
+        View CreateMenuView(Camera* main, CameraConfig const& config, FrameLayer rect) {
             View view{config};
             auto go = CloneHeadCamera(main, true);
             go->set_name("Qamera2 Menu Camera");
@@ -527,7 +526,7 @@ namespace Qamera2 {
             view.camera->set_rect(Rect(0, 0, 1, 1));
             view.camera->ResetProjectionMatrix();
             view.camera->ResetWorldToCameraMatrix();
-            auto [texture, layer] = CreateTexture(rect, capture);
+            auto [texture, layer] = CreateTexture(rect);
             view.texture = texture;
             view.layer = layer;
             ConfigureCamera(view.camera.ptr(), config, main, texture);
@@ -537,11 +536,11 @@ namespace Qamera2 {
         }
 
         // Returns the old texture if it was replaced, for the caller to destroy once nothing shows it.
-        RenderTexture* Reconfigure(View& view, CameraConfig const& config, FrameLayer rect, Camera* main, bool capture) {
+        RenderTexture* Reconfigure(View& view, CameraConfig const& config, FrameLayer rect, Camera* main) {
             RenderTexture* previous = nullptr;
             if (rect.width != view.layer.width || rect.height != view.layer.height || !view.texture->IsCreated()) {
                 previous = view.texture.ptr();
-                auto [texture, layer] = CreateTexture(rect, capture);
+                auto [texture, layer] = CreateTexture(rect);
                 view.texture = texture;
                 view.layer = layer;
             } else {
@@ -630,8 +629,8 @@ namespace Qamera2 {
             for (auto const& camera : cameras) {
                 auto const rect = TextureRect(camera, config.width, config.height);
                 auto view = FindView(output.views, camera.name);
-                if (!view) view = &output.views.emplace_back(CreateMenuView(state->main.ptr(), camera, rect, true));
-                else if (auto previous = Reconfigure(*view, camera, rect, state->main.ptr(), true)) Object::Destroy(previous);
+                if (!view) view = &output.views.emplace_back(CreateMenuView(state->main.ptr(), camera, rect));
+                else if (auto previous = Reconfigure(*view, camera, rect, state->main.ptr())) Object::Destroy(previous);
                 RenderNow(output, *view);
             }
             // Right away, so recordings never flash the game's view while cameras are rebuilt.
@@ -722,7 +721,7 @@ namespace Qamera2 {
             auto const [width, height] = MonitorSize(config);
             for (auto const& camera : setup.cameras)
                 RenderNow(state->output, state->monitorViews.emplace_back(
-                                             CreateMenuView(state->main.ptr(), camera, TextureRect(camera, width, height), false)));
+                                             CreateMenuView(state->main.ptr(), camera, TextureRect(camera, width, height))));
             state->monitor = std::make_unique<PreviewScreen>(parent);
             state->monitor->PullForward(kPreviewForward);
             state->monitor->ShowNames(config.cameraNames);
@@ -744,7 +743,7 @@ namespace Qamera2 {
             if (!view) return;
             auto const [width, height] = MonitorSize(state.monitorConfig);
             bool const restacked = view->config.layer != camera.layer;
-            auto const previous = Reconfigure(*view, camera, TextureRect(camera, width, height), state.main.ptr(), false);
+            auto const previous = Reconfigure(*view, camera, TextureRect(camera, width, height), state.main.ptr());
             if (previous) RenderNow(state.output, *view);
             if (restacked || !state.monitor->MoveLayer(camera.name, view->layer, view->texture.ptr())) ComposeMonitor(state);
             if (previous) Object::Destroy(previous);
@@ -837,7 +836,7 @@ namespace Qamera2 {
             camera.type = CameraType::Positionable;
             camera.visible.ui = false;
             int const width = 640, height = 360;
-            auto& view = state->studioViews.emplace_back(CreateMenuView(state->main.ptr(), camera, FrameLayer{0, 0, 0, width, height}, false));
+            auto& view = state->studioViews.emplace_back(CreateMenuView(state->main.ptr(), camera, FrameLayer{0, 0, 0, width, height}));
             RenderNow(state->output, view);
             state->studio = std::make_unique<PreviewScreen>(parent);
             auto const head = state->output.head->get_position();
@@ -1023,7 +1022,7 @@ namespace Qamera2 {
             go->set_name("Qamera2_" + cfg.name);
             v.camera = go->GetComponent<Camera*>();
             v.transform = go->get_transform();
-            auto [rt, layer] = CreateTexture(TextureRect(cfg, c.width, c.height), true);
+            auto [rt, layer] = CreateTexture(TextureRect(cfg, c.width, c.height));
             v.texture = rt;
             v.layer = layer;
             ConfigureCamera(v.camera.ptr(), cfg, main, rt);

@@ -242,13 +242,13 @@ void main() {
 
     void QueueCall(std::function<void()> call) { Issue({.kind = Command::Kind::Call, .call = std::move(call)}); }
 
-    void QueueIgnoreAlpha(uint32_t texture) {
-        QueueCall([texture] {
+    void QueueOpaque(uint32_t texture, bool opaque) {
+        QueueCall([texture, opaque] {
             // In Unity's own context, so its binding goes back as it was.
             GLint bound = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
             glBindTexture(GL_TEXTURE_2D, texture);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, opaque ? GL_ONE : GL_ALPHA);
             glBindTexture(GL_TEXTURE_2D, GLuint(bound));
         });
     }
