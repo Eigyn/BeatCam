@@ -6,7 +6,7 @@
 
 namespace fs = std::filesystem;
 
-namespace BeatCam::JsonFile {
+namespace Qamera2::JsonFile {
     std::optional<std::string> Read(fs::path const& path) {
         std::ifstream in(path, std::ios::binary);
         if (!in) return std::nullopt;

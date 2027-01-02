@@ -9,7 +9,7 @@
 #include "MovementScript.hpp"
 #include "Scenes.hpp"
 
-namespace BeatCam {
+namespace Qamera2 {
     // Camera2's folder layout, so a PC Camera2 folder can be copied over as is.
     struct CameraSetup {
         std::vector<CameraConfig> cameras;

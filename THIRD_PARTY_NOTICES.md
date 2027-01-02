@@ -1,12 +1,12 @@
 # Third-party notices
 
-BeatCam's own code is covered by the [Apache License 2.0](LICENSE). The projects below retain their own licenses.
+Qamera2's own code is covered by the [Apache License 2.0](LICENSE). The projects below retain their own licenses.
 
 ## Camera2
 
-BeatCam ports logic from [CS_BeatSaber_Camera2](https://github.com/kinsi55/CS_BeatSaber_Camera2) by Kinsi55 and contributors.
+Qamera2 ports logic from [CS_BeatSaber_Camera2](https://github.com/kinsi55/CS_BeatSaber_Camera2) by Kinsi55 and contributors.
 
-| Camera2 file | Adopted in BeatCam | What |
+| Camera2 file | Adopted in Qamera2 | What |
 |---|---|---|
 | `Behaviours/Cam.cs` (`Init`, `CameraBehavioursToDestroy`, `UpdateRenderTextureAndView`) | `src/SpectatorCamera.cpp` (`CloneHeadCamera`, `CreateTexture`) | Cloning the main camera, removing its children and the components that make it follow the HMD, switching the clone to a mono RenderTexture camera, and sizing each camera's texture from its view rect |
 | `Configuration/CameraSettings.cs`, `Configuration/CameraBoundsConfig.cs`, `Utils/JsonConverters.cs` | `include/CameraConfig.hpp`, `src/CameraConfig.cpp` | Camera JSON fields, defaults and enum/bool handling, and the `min:max` bounds format |
@@ -21,29 +21,29 @@ BeatCam ports logic from [CS_BeatSaber_Camera2](https://github.com/kinsi55/CS_Be
 
 ## Quest modding libraries
 
-The [QPM lockfile](qpm.shared.json) records the versions used to build BeatCam. The headset loads the following components separately from BeatCam's own library.
+The [QPM lockfile](qpm.shared.json) records the versions used to build Qamera2. The headset loads the following components separately from Qamera2's own library.
 
-| Project | Credit | What it does in BeatCam |
+| Project | Credit | What it does in Qamera2 |
 |---|---|---|
 | [Scotland2](https://github.com/sc2ad/scotland2) | Sc2ad and contributors | Loads the mod and lets the studio find other loaded mods. |
-| [beatsaber-hook](https://github.com/QuestPackageManager/beatsaber-hook) | Sc2ad, zoller27osu, jakibaki, and contributors | Lets BeatCam respond to game events such as a song starting or the menu opening. |
-| [custom-types](https://github.com/QuestPackageManager/Il2CppQuestTypePatching) | Sc2ad and contributors | Registers BeatCam's custom Unity components, including the spectator camera and audio capture. |
+| [beatsaber-hook](https://github.com/QuestPackageManager/beatsaber-hook) | Sc2ad, zoller27osu, jakibaki, and contributors | Lets Qamera2 respond to game events such as a song starting or the menu opening. |
+| [custom-types](https://github.com/QuestPackageManager/Il2CppQuestTypePatching) | Sc2ad and contributors | Registers Qamera2's custom Unity components, including the spectator camera and audio capture. |
 | [Quest-BSML](https://github.com/bsq-ports/Quest-BSML) | RedBrumbler and contributors | Provides controls for the settings menu and movement script studio. |
 | [paperlog](https://github.com/Fernthedev/paperlog) (`paper2_scotland2`) | Fernthedev and contributors | Records diagnostic messages through `include/logging.hpp`. |
 
 ## Code and headers used in the build
 
-| Project | Use in BeatCam |
+| Project | Use in Qamera2 |
 |---|---|
-| [And64InlineHook](https://github.com/Rprop/And64InlineHook) by Rprop | `src/InlineHook.cpp` compiles the ARM64 implementation supplied with beatsaber-hook into `libbeatcam.so`. |
-| [RapidJSON](https://github.com/Tencent/rapidjson) by Tencent and Milo Yip | BeatCam uses the headers supplied with beatsaber-hook to read and write camera settings, scenes, and movement scripts. |
+| [And64InlineHook](https://github.com/Rprop/And64InlineHook) by Rprop | `src/InlineHook.cpp` compiles the ARM64 implementation supplied with beatsaber-hook into `libqamera2.so`. |
+| [RapidJSON](https://github.com/Tencent/rapidjson) by Tencent and Milo Yip | Qamera2 uses the headers supplied with beatsaber-hook to read and write camera settings, scenes, and movement scripts. |
 | [{fmt}](https://github.com/fmtlib/fmt) by Victor Zverovich and contributors | Formats diagnostic messages for paperlog, including details about the OpenXR layers in `src/XrCapture.cpp`. |
 | [bs-cordl](https://github.com/QuestPackageManager/bs-cordl) and `libil2cpp` | The Beat Saber bindings generated with Fernthedev's [cordl](https://github.com/Fernthedev/cordl) and Unity's IL2CPP headers let C++ code use game and Unity classes. |
 | [TinyXML-2](https://github.com/leethomason/tinyxml2) by Lee Thomason | Quest-BSML includes the XML parser's header through MillzyDev's [NDK package](https://github.com/MillzyDev/NDK-tinyxml2). |
 
 ## Design references and compatibility
 
-- Metalit's [Qounters++](https://github.com/Metalit/Qounters) inspired the way `src/Studio.cpp` opens a song environment behind the editor and returns to the menu. BeatCam implements the scene switch independently. The editor layout follows Eigyn's Camera2+ studio.
+- Metalit's [Qounters++](https://github.com/Metalit/Qounters) inspired the way `src/Studio.cpp` opens a song environment behind the editor and returns to the menu. Qamera2 implements the scene switch independently. The editor layout follows Eigyn's Camera2+ studio.
 - `src/Avatar.cpp` follows Eigyn's BetterBSAvatar for PC (MIT): `AvatarCloneSpawner.cs` for copying the game's avatar and giving it the saved look, and `AvatarTrackedPoseDriver.cs` for posing it from the controllers' view anchors.
 - `src/PreviewEditor.cpp` (`AddButton`) adapts the side buttons of Eigyn's StandaloneStreamChat (MIT-0), from `ChatPanel::CreateSideButton`.
 - When [MetaCore](https://github.com/Metalit/MetaCore) by Metalit is present, the studio calls its cleanup and end-of-map functions on exit so other mods can reset. MetaCore is optional.
@@ -52,7 +52,7 @@ The [QPM lockfile](qpm.shared.json) records the versions used to build BeatCam. 
 ## Tools and documentation
 
 - The [Beat Saber Modding Group's Quest guide](https://bsmg.wiki/modding/quest/intro.html) credits Calum, Raine, Pangwen, Metalit, and Bloodcloak. It features the [Quest mod template](https://github.com/Lauriethefish/quest-mod-template) by Lauriethefish, danrouse, and Bobby Shmurner.
-- BeatCam's `mod.template.json` references the [QuestPatcher.QMod schema](https://github.com/Lauriethefish/QuestPatcher.QMod/blob/main/QuestPatcher.QMod/Resources/qmod.schema.json) from Lauriethefish's project.
+- Qamera2's `mod.template.json` references the [QuestPatcher.QMod schema](https://github.com/Lauriethefish/QuestPatcher.QMod/blob/main/QuestPatcher.QMod/Resources/qmod.schema.json) from Lauriethefish's project.
 - The build scripts follow Eigyn's StandaloneStreamChat setup for Beat Saber 1.40.8. They use [QPM](https://github.com/QuestPackageManager/QPM.CLI) for dependencies and packaging, PowerShell, CMake, Ninja, and the Android NDK.
 
 ## MIT license notices

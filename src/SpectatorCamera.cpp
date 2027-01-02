@@ -51,15 +51,15 @@
 #include "beatsaber-hook/shared/utils/typedefs-wrappers.hpp"
 #include "logging.hpp"
 
-DEFINE_TYPE(BeatCam, SpectatorCamera);
-DEFINE_TYPE(BeatCam, AudioTap);
-DEFINE_TYPE(BeatCam, MenuPreviewRunner);
-DEFINE_TYPE(BeatCam, ManualRecorder);
+DEFINE_TYPE(Qamera2, SpectatorCamera);
+DEFINE_TYPE(Qamera2, AudioTap);
+DEFINE_TYPE(Qamera2, MenuPreviewRunner);
+DEFINE_TYPE(Qamera2, ManualRecorder);
 
 using namespace UnityEngine;
 
 // bs-cordl value types start uninitialized, so every Vector3 and Quaternion here gets explicit values.
-namespace BeatCam {
+namespace Qamera2 {
     using namespace PoseMath;
 
     // The pose logic is ported from Camera2 (MIT): Middlewares/Smoothfollow.cs, Follow360.cs,
@@ -189,7 +189,7 @@ namespace BeatCam {
             s.gameAudio = c.audio;
             s.microphone = c.microphone;
             Recording::SetVolumes(c.audio ? c.gameVolume / 100.0f : 0, c.microphone ? c.microphoneVolume / 100.0f : 0);
-            std::string const file = "/BeatCam_" + Timestamp() + ".mp4";
+            std::string const file = "/Qamera2_" + Timestamp() + ".mp4";
             s.path = c.outputDir + file;
             if (auto r = Recording::Start(s)) return r;
             std::string const fallback = DataDir() + "Recordings";
@@ -261,7 +261,7 @@ namespace BeatCam {
                                                                "ImageEffectController", "BloomPrePass"};
             GameObject* staging = nullptr;
             if (menu) {
-                staging = GameObject::New_ctor("BeatCam Inactive Camera Parent");
+                staging = GameObject::New_ctor("Qamera2 Inactive Camera Parent");
                 staging->SetActive(false);
             }
             auto clone = staging ? Object::Instantiate(main->get_gameObject(), staging->get_transform(), false)
@@ -496,7 +496,7 @@ namespace BeatCam {
             StopMenuPreviews();
             auto main = Camera::get_main();
             if (!main) return nullptr;
-            auto host = GameObject::New_ctor("BeatCam Menu Preview Rig");
+            auto host = GameObject::New_ctor("Qamera2 Menu Preview Rig");
             menuPreview = host->AddComponent<MenuPreviewRunner*>();
             menuPreview->state = new MenuPreviewState;
             menuPreview->state->main = main;
@@ -520,7 +520,7 @@ namespace BeatCam {
         View CreateMenuView(Camera* main, CameraConfig const& config, FrameLayer rect, bool capture) {
             View view{config};
             auto go = CloneHeadCamera(main, true);
-            go->set_name("BeatCam Menu Camera");
+            go->set_name("Qamera2 Menu Camera");
             go->set_layer(Layer::HmdOnly);
             view.camera = go->GetComponent<Camera*>();
             view.transform = go->get_transform();
@@ -610,7 +610,7 @@ namespace BeatCam {
     }
 
     void SyncMenuOutput(Config const& config, CameraSetup const& setup) {
-        Guard("Updating the BeatCam output preview", [&] {
+        Guard("Updating the Qamera2 output preview", [&] {
             auto state = GetMenuPreview();
             if (!state) return;
             auto& output = state->output;
@@ -642,7 +642,7 @@ namespace BeatCam {
     }
 
     void RestoreMenuOutput() {
-        Guard("Restoring the BeatCam output preview", [] {
+        Guard("Restoring the Qamera2 output preview", [] {
             if (menuPreview && (menuPreview->state->output.outputPreview || !menuPreview->state->output.views.empty())) return;
             SyncMenuOutput(LoadConfig(), {LoadCameras(), LoadScenes()});
         });
@@ -653,7 +653,7 @@ namespace BeatCam {
             Camera* main = Camera::get_main();
             if (menuPreview && menuPreview->state && menuPreview->state->main && menuPreview->state->main.ptr() == main) return;
             StopMenuPreviews();
-            auto host = GameObject::New_ctor("BeatCam Menu Preview Rig");
+            auto host = GameObject::New_ctor("Qamera2 Menu Preview Rig");
             menuPreview = host->AddComponent<MenuPreviewRunner*>();
             menuPreview->state = new MenuPreviewState;
             menuPreview->state->waiting = true;
@@ -677,7 +677,7 @@ namespace BeatCam {
                 TapActiveListener();
             }
             if (!manualHost) {
-                auto go = GameObject::New_ctor("BeatCam Manual Recording");
+                auto go = GameObject::New_ctor("Qamera2 Manual Recording");
                 Object::DontDestroyOnLoad(go);
                 manualHost = go->AddComponent<ManualRecorder*>();
             }
@@ -712,7 +712,7 @@ namespace BeatCam {
     }
 
     void OpenCameraPreview(Transform* parent, Config const& config, CameraSetup const& setup, std::string const& selected) {
-        Guard("Opening the BeatCam monitor", [&] {
+        Guard("Opening the Qamera2 monitor", [&] {
             auto state = GetMenuPreview();
             if (!state) return;
             ClearMonitor(*state);
@@ -737,7 +737,7 @@ namespace BeatCam {
     }
 
     void UpdateCameraPreview(CameraConfig const& camera) {
-        Guard("Updating the BeatCam monitor", [&] {
+        Guard("Updating the Qamera2 monitor", [&] {
             if (!menuPreview || !menuPreview->state->monitor) return;
             auto& state = *menuPreview->state;
             auto view = FindView(state.monitorViews, camera.name);
@@ -753,7 +753,7 @@ namespace BeatCam {
     }
 
     void PreviewCameraArea(CameraConfig const& camera) {
-        Guard("Moving a camera on the BeatCam monitor", [&] {
+        Guard("Moving a camera on the Qamera2 monitor", [&] {
             if (!menuPreview || !menuPreview->state->monitor) return;
             auto& state = *menuPreview->state;
             auto const [width, height] = MonitorSize(state.monitorConfig);
@@ -789,7 +789,7 @@ namespace BeatCam {
 
     bool MoveMenuOutputCamera(CameraConfig const& camera) {
         bool moved = false;
-        Guard("Moving a BeatCam menu camera", [&] {
+        Guard("Moving a Qamera2 menu camera", [&] {
             auto view = menuPreview ? FindView(menuPreview->state->output.views, camera.name) : nullptr;
             if (!view) {
                 moved = true;
@@ -810,7 +810,7 @@ namespace BeatCam {
     }
 
     void SetMenuCameraGizmo(std::function<void(Pose)> onRelease) {
-        Guard("Updating the BeatCam camera handle", [&] {
+        Guard("Updating the Qamera2 camera handle", [&] {
             if (!menuPreview || !menuPreview->state->monitor) return;
             auto& state = *menuPreview->state;
             state.gizmo.reset();
@@ -821,7 +821,7 @@ namespace BeatCam {
     }
 
     void CloseCameraPreview() {
-        Guard("Closing the BeatCam monitor", [&] {
+        Guard("Closing the Qamera2 monitor", [&] {
             if (menuPreview) ClearMonitor(*menuPreview->state);
             DropMenuRigIfIdle();
         });
@@ -866,7 +866,7 @@ namespace BeatCam {
     }
 
     void StopMenuPreviews() {
-        Guard("Closing the BeatCam menu previews", [&] {
+        Guard("Closing the Qamera2 menu previews", [&] {
             if (!menuPreview) return;
             auto go = menuPreview->get_gameObject();
             menuPreview.clear();
@@ -877,7 +877,7 @@ namespace BeatCam {
 
     void MenuPreviewRunner::LateUpdate() {
         if (!state) return;
-        Guard("Rendering the BeatCam menu previews", [&] {
+        Guard("Rendering the Qamera2 menu previews", [&] {
             if (state->waiting) {
                 Camera* main = Camera::get_main();
                 if (main && main != state->levelCamera) {
@@ -935,7 +935,7 @@ namespace BeatCam {
 
     void MenuPreviewRunner::OnDestroy() {
         if (!state) return;
-        Guard("Destroying the BeatCam menu previews", [&] {
+        Guard("Destroying the Qamera2 menu previews", [&] {
             ClearMonitor(*state);
             ClearStudio(*state);
             ClearMenuOutput(state->output);
@@ -1020,7 +1020,7 @@ namespace BeatCam {
             }
             auto& v = s.views.emplace_back(View{cfg});
             auto go = Object::Instantiate(templateObject);
-            go->set_name("BeatCam_" + cfg.name);
+            go->set_name("Qamera2_" + cfg.name);
             v.camera = go->GetComponent<Camera*>();
             v.transform = go->get_transform();
             auto [rt, layer] = CreateTexture(TextureRect(cfg, c.width, c.height), true);

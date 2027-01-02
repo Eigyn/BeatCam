@@ -6,7 +6,7 @@ namespace BeatSaber::BeatAvatarSDK {
     class BeatAvatarVisualController;
 }
 
-namespace BeatCam::Avatar {
+namespace Qamera2::Avatar {
     void Start();
     void Apply(AvatarSettings const& settings);
     void Woke(BeatSaber::BeatAvatarSDK::BeatAvatarVisualController* avatar);

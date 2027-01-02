@@ -9,7 +9,7 @@
 #include "Canvas.hpp"
 
 // Plain C++ (no il2cpp), so the tests build it too.
-namespace BeatCam {
+namespace Qamera2 {
     // Ported from Camera2 Configuration/CameraSettings.cs (MIT). The names and defaults match its JSON.
     enum class CameraType { FirstPerson, Attached, Positionable };
     enum class CameraStyle { Default, Side, Back, ThirdPerson, Avatar };
@@ -75,7 +75,7 @@ namespace BeatCam {
     }
 
     std::optional<CameraConfig> ParseCamera(std::string const& name, std::string const& json, std::string* error);
-    // Writes only what changed, so the file keeps the Camera2 settings BeatCam doesn't know.
+    // Writes only what changed, so the file keeps the Camera2 settings Qamera2 doesn't know.
     std::optional<std::string> PatchCameraJson(std::string const& json, CameraConfig const& before, CameraConfig const& after);
     std::string DefaultCameraJson();
     std::optional<std::string> CameraStyleJson(CameraStyle style, int layer);

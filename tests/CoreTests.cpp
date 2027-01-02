@@ -18,7 +18,7 @@
 #include "Scenes.hpp"
 #include "beatsaber-hook/shared/inline-hook/And64InlineHook.hpp"
 
-using namespace BeatCam;
+using namespace Qamera2;
 
 static int failures = 0;
 static void Check(bool ok, char const* what) {
@@ -93,7 +93,7 @@ static void CameraConfigTests() {
     Check(defaults && defaults->type == CameraType::FirstPerson && Near(defaults->fov, 90), "Camera2 defaults");
     Check(!ParseCamera("Bad", "[1,2]", &error).has_value(), "non-object rejected");
     auto def = ParseCamera("Main", DefaultCameraJson(), &error);
-    Check(def && def->type == CameraType::Positionable && Near(def->targetPos[2], -2.8f), "BeatCam default camera parses");
+    Check(def && def->type == CameraType::Positionable && Near(def->targetPos[2], -2.8f), "Qamera2 default camera parses");
     Check(ParseCamera("Num", R"({"type": 2})", &error)->type == CameraType::Positionable, "numeric enum");
     Check(!ParseRange("Infinity:Infinity").IsSet() && !ParseRange("-Infinity:-Infinity").IsSet(),
           "infinite bounds with the wrong sign cannot make a camera position infinite");

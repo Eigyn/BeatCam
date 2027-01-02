@@ -6,7 +6,7 @@
 #include "UnityEngine/Renderer.hpp"
 #include "UnityEngine/Transform.hpp"
 
-namespace BeatCam {
+namespace Qamera2 {
     // An alpha of 0 means no bloom. Null if the shader is missing.
     UnityEngine::Material* GlowingMaterial(UnityEngine::Color color);
 

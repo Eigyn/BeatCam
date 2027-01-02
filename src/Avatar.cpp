@@ -40,12 +40,12 @@
 #include "custom-types/shared/macros.hpp"
 #include "logging.hpp"
 
-DECLARE_CLASS_CODEGEN(BeatCam, AvatarHost, UnityEngine::MonoBehaviour) {
+DECLARE_CLASS_CODEGEN(Qamera2, AvatarHost, UnityEngine::MonoBehaviour) {
     DECLARE_INSTANCE_METHOD(void, Update);
     DECLARE_INSTANCE_METHOD(void, LateUpdate);
 };
 
-DEFINE_TYPE(BeatCam, AvatarHost);
+DEFINE_TYPE(Qamera2, AvatarHost);
 
 using namespace UnityEngine;
 using namespace BeatSaber::BeatAvatarSDK;
@@ -53,7 +53,7 @@ using GlobalNamespace::BeatAvatarEditorFlowCoordinator;
 using GlobalNamespace::BloomPrePassBackgroundNonLightRenderer;
 using GlobalNamespace::VRController;
 
-namespace BeatCam::Avatar {
+namespace Qamera2::Avatar {
     namespace {
         constexpr float kCheckSeconds = .5f;
         constexpr char const* kGlassesIds[]{"None", "Glasses01", "Glasses02"};
@@ -97,11 +97,11 @@ namespace BeatCam::Avatar {
         }
 
         void CreateBody() {
-            auto staging = GameObject::New_ctor("BeatCam Avatar Staging");
+            auto staging = GameObject::New_ctor("Qamera2 Avatar Staging");
             staging->SetActive(false);
             staging->get_transform()->SetParent(host->get_transform(), false);
             auto go = Object::Instantiate(source->_avatarVisualController->get_gameObject(), staging->get_transform(), false);
-            go->set_name("BeatCam Avatar Body");
+            go->set_name("Qamera2 Avatar Body");
             for (auto collider : go->GetComponentsInChildren<Collider*>(true)) Object::DestroyImmediate(collider);
             // These would darken the glow behind hidden parts too.
             for (auto glow : go->GetComponentsInChildren<BloomPrePassBackgroundNonLightRenderer*>(true)) Object::DestroyImmediate(glow);
@@ -267,7 +267,7 @@ namespace BeatCam::Avatar {
             return;
         }
         if (!host) {
-            auto go = GameObject::New_ctor("BeatCam Avatar");
+            auto go = GameObject::New_ctor("Qamera2 Avatar");
             Object::DontDestroyOnLoad(go);
             host = go->AddComponent<AvatarHost*>();
         }
@@ -314,7 +314,7 @@ namespace BeatCam::Avatar {
     }
 }
 
-namespace BeatCam {
+namespace Qamera2 {
     void AvatarHost::Update() {
         Avatar::posed = false;
         Avatar::untilCheck -= Time::get_unscaledDeltaTime();

@@ -18,7 +18,7 @@
 #include "UnityEngine/Vector2.hpp"
 #include "custom-types/shared/macros.hpp"
 
-DECLARE_CLASS_CODEGEN_INTERFACES(BeatCam, PreviewSurface, UnityEngine::MonoBehaviour, UnityEngine::EventSystems::IPointerEnterHandler*,
+DECLARE_CLASS_CODEGEN_INTERFACES(Qamera2, PreviewSurface, UnityEngine::MonoBehaviour, UnityEngine::EventSystems::IPointerEnterHandler*,
                                  UnityEngine::EventSystems::IPointerExitHandler*, UnityEngine::EventSystems::IPointerDownHandler*,
                                  UnityEngine::EventSystems::IPointerUpHandler*, UnityEngine::EventSystems::IEventSystemHandler*) {
     DECLARE_OVERRIDE_METHOD_MATCH(void, OnPointerEnter, &UnityEngine::EventSystems::IPointerEnterHandler::OnPointerEnter,
@@ -35,7 +35,7 @@ DECLARE_CLASS_CODEGEN_INTERFACES(BeatCam, PreviewSurface, UnityEngine::MonoBehav
     bool over = false, held = false, pressed = false;
 };
 
-namespace BeatCam {
+namespace Qamera2 {
     // On a flat screen of its own: the game's pointer aims at the menu's curved one, and the preview stands in
     // front of that.
     class PreviewEditor {

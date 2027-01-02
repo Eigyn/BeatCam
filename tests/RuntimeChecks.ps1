@@ -19,11 +19,12 @@ $parts = @{
                     (Get-SourcePart $recording '    void Recording::PushMicrophone' '    void Recording::EndVideoInput') +
                     (Get-SourcePart $recording '    void Recording::FeedAudio' '    void Recording::DropAudio') +
                     (Get-SourcePart $recording '    void Recording::Write(' '    void Recording::Finish')
-    XR_TYPES = Get-SourcePart $xr 'namespace {' 'namespace BeatCam::XrCapture'
-    XR_STATE = Get-SourcePart $xr 'namespace BeatCam::XrCapture' '        Image Draw('
+    XR_TYPES = Get-SourcePart $xr 'namespace {' 'namespace Qamera2::XrCapture'
+    XR_STATE = Get-SourcePart $xr 'namespace Qamera2::XrCapture' '        Image Draw('
     XR_HOOK = Get-SourcePart $xr '    MAKE_HOOK_NO_CATCH(EndFrame' '    namespace {'
     STORE = (Get-Content src/CameraStore.cpp -Raw).Replace('#include "logging.hpp"', '')
     JSON = (Get-Content src/JsonFile.cpp -Raw).Replace('#include "logging.hpp"', '')
+    IMPORT = Get-SourcePart (Get-Content src/Config.cpp -Raw) '    void ImportData' '    Config LoadConfig'
     STUDIO_EDITS = Get-SourcePart $studio '        bool Save()' '        // ---- Scripts'
     STUDIO_EXIT = Get-SourcePart $studio '        void EndSession()' '        // ---- Entering'
     CHOICE = $ui.Substring($ui.IndexOf('    inline void Choice'), $ui.LastIndexOf('}') - $ui.IndexOf('    inline void Choice'))
@@ -37,10 +38,10 @@ $generated = Join-Path $output 'RuntimeChecks.cpp'
 Set-Content -LiteralPath $generated -Value $source -Encoding utf8NoBOM
 $ndk = (Get-Content ndkpath.txt -Raw).Trim()
 $compiler = Join-Path $ndk 'toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android29-clang++.cmd'
-& $compiler -std=c++23 -static-libstdc++ -Iinclude -Iextern/includes $generated src/CameraConfig.cpp src/Scenes.cpp src/MovementScript.cpp -o "$output/beatcam-runtime-tests"
+& $compiler -std=c++23 -static-libstdc++ -Iinclude -Iextern/includes $generated src/CameraConfig.cpp src/Scenes.cpp src/MovementScript.cpp -o "$output/qamera2-runtime-tests"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $adb = $env:ADB ?? 'adb'
-& $adb push "$output/beatcam-runtime-tests" /data/local/tmp/beatcam-runtime-tests
+& $adb push "$output/qamera2-runtime-tests" /data/local/tmp/qamera2-runtime-tests
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-& $adb shell 'chmod +x /data/local/tmp/beatcam-runtime-tests && /data/local/tmp/beatcam-runtime-tests'
+& $adb shell 'chmod +x /data/local/tmp/qamera2-runtime-tests && /data/local/tmp/qamera2-runtime-tests'
 exit $LASTEXITCODE

@@ -43,7 +43,7 @@ add_custom_command(
     COMMENT "Create stripped and debug libraries"
 )
 
-add_executable(beatcam-tests EXCLUDE_FROM_ALL tests/CoreTests.cpp src/AvatarSettings.cpp src/CameraConfig.cpp src/InlineHook.cpp src/Scenes.cpp src/MovementScript.cpp)
-target_include_directories(beatcam-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${EXTERN_DIR}/includes)
-target_link_libraries(beatcam-tests PRIVATE log)
-target_link_options(beatcam-tests PRIVATE -static-libstdc++)
+add_executable(qamera2-tests EXCLUDE_FROM_ALL tests/CoreTests.cpp src/AvatarSettings.cpp src/CameraConfig.cpp src/InlineHook.cpp src/Scenes.cpp src/MovementScript.cpp)
+target_include_directories(qamera2-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${EXTERN_DIR}/includes)
+target_link_libraries(qamera2-tests PRIVATE log)
+target_link_options(qamera2-tests PRIVATE -static-libstdc++)

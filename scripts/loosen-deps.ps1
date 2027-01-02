@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 
 $manifest = Get-Content mod.json -Raw | ConvertFrom-Json
 if ($manifest -isnot [System.Management.Automation.PSCustomObject] -or -not $manifest.id) {
-    throw "mod.json is not a mod manifest; not touching BeatCam.qmod"
+    throw "mod.json is not a mod manifest; not touching Qamera2.qmod"
 }
 foreach ($dependency in $manifest.dependencies) {
     if ($dependency.version.StartsWith('=')) {
@@ -15,7 +15,7 @@ foreach ($dependency in $manifest.dependencies) {
 $manifest | ConvertTo-Json -Depth 10 | Set-Content mod.json -Encoding utf8NoBOM
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$archive = [System.IO.Compression.ZipFile]::Open((Resolve-Path BeatCam.qmod), [System.IO.Compression.ZipArchiveMode]::Update)
+$archive = [System.IO.Compression.ZipFile]::Open((Resolve-Path Qamera2.qmod), [System.IO.Compression.ZipArchiveMode]::Update)
 try {
     $old = $archive.GetEntry('mod.json')
     if ($old) { $old.Delete() }
@@ -23,4 +23,4 @@ try {
 } finally {
     $archive.Dispose()
 }
-Write-Host "Loosened dependency ranges in BeatCam.qmod"
+Write-Host "Loosened dependency ranges in Qamera2.qmod"

@@ -5,7 +5,7 @@
 #include <vector>
 
 // Plain C++ (no il2cpp), so the tests build it too.
-namespace BeatCam {
+namespace Qamera2 {
     // Ported from Camera2 Configuration/SceneSettings.cs and Managers/ScenesManager.cs (MIT).
     // kSceneNames has the enum's order.
     enum class SceneType { Menu, MultiplayerMenu, Playing, Playing360, PlayingModmap, PlayingMulti, SpectatingMulti, Replay, FPFC };

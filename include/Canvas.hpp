@@ -9,7 +9,7 @@
 #include <vector>
 
 // The settings, previews, recordings and capture all place cameras through these, so they agree to the pixel.
-namespace BeatCam::CanvasLayout {
+namespace Qamera2::CanvasLayout {
     struct Size {
         int width, height;
         char const* name;

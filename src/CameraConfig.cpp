@@ -10,7 +10,7 @@
 
 #include "JsonFile.hpp"
 
-namespace BeatCam {
+namespace Qamera2 {
     namespace {
         using JsonFile::Member, JsonFile::ReadBool, JsonFile::ReadInt;
         using Value = rapidjson::Value;

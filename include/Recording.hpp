@@ -16,7 +16,7 @@
 
 struct ANativeWindow;
 
-namespace BeatCam {
+namespace Qamera2 {
     struct RecordingSettings {
         int width;
         int height;

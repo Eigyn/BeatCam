@@ -92,21 +92,21 @@
 #include "logging.hpp"
 #include "scotland2/shared/loader.hpp"
 
-DECLARE_CLASS_CODEGEN(BeatCam, StudioView, HMUI::ViewController) {
+DECLARE_CLASS_CODEGEN(Qamera2, StudioView, HMUI::ViewController) {
     DECLARE_INSTANCE_METHOD(void, LateUpdate);
 };
 
-DECLARE_CLASS_CODEGEN(BeatCam, StudioFlow, HMUI::FlowCoordinator) {
+DECLARE_CLASS_CODEGEN(Qamera2, StudioFlow, HMUI::FlowCoordinator) {
     DECLARE_OVERRIDE_METHOD_MATCH(void, DidActivate, &HMUI::FlowCoordinator::DidActivate, bool firstActivation, bool addedToHierarchy,
                                   bool screenSystemEnabling);
     DECLARE_OVERRIDE_METHOD_MATCH(void, BackButtonWasPressed, &HMUI::FlowCoordinator::BackButtonWasPressed,
                                   HMUI::ViewController* topViewController);
-    DECLARE_INSTANCE_FIELD(BeatCam::StudioView*, view);
+    DECLARE_INSTANCE_FIELD(Qamera2::StudioView*, view);
     DECLARE_INSTANCE_FIELD(HMUI::ViewController*, left);
     DECLARE_INSTANCE_FIELD(HMUI::ViewController*, right);
 };
 
-DECLARE_CLASS_CODEGEN_INTERFACES(BeatCam, StudioTimeline, UnityEngine::MonoBehaviour,
+DECLARE_CLASS_CODEGEN_INTERFACES(Qamera2, StudioTimeline, UnityEngine::MonoBehaviour,
                                 UnityEngine::EventSystems::IPointerDownHandler*, UnityEngine::EventSystems::IPointerUpHandler*,
                                 UnityEngine::EventSystems::IEventSystemHandler*) {
     DECLARE_OVERRIDE_METHOD_MATCH(void, OnPointerDown, &UnityEngine::EventSystems::IPointerDownHandler::OnPointerDown,
@@ -127,15 +127,15 @@ DECLARE_CLASS_CODEGEN_INTERFACES(BeatCam, StudioTimeline, UnityEngine::MonoBehav
     void UpdateScrub();
 };
 
-DEFINE_TYPE(BeatCam, StudioView);
-DEFINE_TYPE(BeatCam, StudioFlow);
-DEFINE_TYPE(BeatCam, StudioTimeline);
+DEFINE_TYPE(Qamera2, StudioView);
+DEFINE_TYPE(Qamera2, StudioFlow);
+DEFINE_TYPE(Qamera2, StudioTimeline);
 
 using namespace GlobalNamespace;
 using namespace UnityEngine;
 
 // The scene switch follows the technique of Qounters++ (Metalit, no license: no code reused).
-namespace BeatCam::Studio {
+namespace Qamera2::Studio {
     using namespace Ui;
 
     namespace {
@@ -296,12 +296,12 @@ namespace BeatCam::Studio {
         }
 
         MarkerLabel NewMarkerLabel(Transform* marker) {
-            auto canvas = HmdRect("BeatCam Keyframe Number", marker);
+            auto canvas = HmdRect("Qamera2 Keyframe Number", marker);
             canvas->get_gameObject()->AddComponent<Canvas*>()->set_renderMode(RenderMode::WorldSpace);
             canvas->set_localPosition(kLabelOffset);
             canvas->set_localScale(Vector3(.01f, .01f, .01f));
             canvas->set_sizeDelta(Vector2(24, 14));
-            auto textRect = HmdRect("BeatCam Keyframe Number Text", canvas);
+            auto textRect = HmdRect("Qamera2 Keyframe Number Text", canvas);
             Place(textRect, 0, 0, 1, 1);
             auto text = textRect->get_gameObject()->AddComponent<TMPro::TextMeshProUGUI*>();
             text->set_font(BSML::Helpers::GetMainTextFont());
@@ -363,7 +363,7 @@ namespace BeatCam::Studio {
             ClearWorld();
             if (!work.editing) return;
             for (size_t i = 0; i < work.script.frames.size(); ++i) AddMarker(i);
-            auto line = GameObject::New_ctor("BeatCam Script Path");
+            auto line = GameObject::New_ctor("Qamera2 Script Path");
             line->set_layer(Layer::HmdOnly);
             work.path = line->AddComponent<LineRenderer*>();
             work.pathMaterial = GlowingMaterial(Color(0, .75f, 1, 0));
@@ -371,7 +371,7 @@ namespace BeatCam::Studio {
             work.path->set_useWorldSpace(true);
             work.path->set_widthMultiplier(.012f);
             auto dot = GameObject::CreatePrimitive(PrimitiveType::Sphere);
-            dot->set_name("BeatCam Script Playhead");
+            dot->set_name("Qamera2 Script Playhead");
             dot->set_layer(Layer::HmdOnly);
             if (auto collider = dot->GetComponent<Collider*>()) Object::DestroyImmediate(collider);
             dot->get_transform()->set_localScale(Vector3(.06f, .06f, .06f));
@@ -386,7 +386,7 @@ namespace BeatCam::Studio {
             work.time = std::clamp(work.time, 0.0f, std::max(0.0f, work.script.duration));
             work.frame = std::clamp(work.frame, 0, std::max(0, int(work.script.frames.size()) - 1));
             if (!SaveMovementScript(work.selected, work.script)) {
-                Report("The script could not be saved. See BeatCam.log.");
+                Report("The script could not be saved. See Qamera2.log.");
                 return false;
             }
             work.scripts[work.selected] = work.script;
@@ -514,7 +514,7 @@ namespace BeatCam::Studio {
         void CreateScript() {
             auto name = CreateMovementScript();
             if (!name) {
-                Report("A new script could not be created. See BeatCam.log.");
+                Report("A new script could not be created. See Qamera2.log.");
                 return;
             }
             work.scripts = LoadMovementScripts();
@@ -525,7 +525,7 @@ namespace BeatCam::Studio {
         void CloneScript() {
             auto copy = CloneMovementScript(work.selected);
             if (!copy) {
-                Report("The script could not be cloned. See BeatCam.log.");
+                Report("The script could not be cloned. See Qamera2.log.");
                 return;
             }
             work.scripts = LoadMovementScripts();
@@ -552,7 +552,7 @@ namespace BeatCam::Studio {
                     return;
                 }
                 if (!RenameMovementScript(old, name)) {
-                    Report("The script could not be renamed. See BeatCam.log.");
+                    Report("The script could not be renamed. See Qamera2.log.");
                     return;
                 }
                 LoadFiles();
@@ -581,7 +581,7 @@ namespace BeatCam::Studio {
                 auto const name = work.selected;
                 RemoveDialog();
                 if (!DeleteMovementScript(name)) {
-                    Report("The script could not be deleted. See BeatCam.log.");
+                    Report("The script could not be deleted. See Qamera2.log.");
                     return;
                 }
                 LoadFiles();
@@ -1017,7 +1017,7 @@ namespace BeatCam::Studio {
             });
             state = State::Closed;
             INFO("Studio closed");
-            if (auto exit = std::exchange(onExit, nullptr)) Guard("Returning to the BeatCam settings", exit);
+            if (auto exit = std::exchange(onExit, nullptr)) Guard("Returning to the Qamera2 settings", exit);
         }
 
         void Opened() {
@@ -1099,7 +1099,7 @@ namespace BeatCam::Studio {
                 setupData = Object::Instantiate(helper->_standardLevelScenesTransitionSetupData.ptr());
                 setupData->set_hideFlags(HideFlags::DontUnloadUnusedAsset);
             }
-            setupData->Init("BeatCam Studio", byref(key), level, overrides, nullptr, false, nullptr, starter->_gameplayModifiers,
+            setupData->Init("Qamera2 Studio", byref(key), level, overrides, nullptr, false, nullptr, starter->_gameplayModifiers,
                             starter->_playerDataModel->playerData->playerSpecificSettings, nullptr, starter->_environmentsListModel,
                             helper->_audioClipAsyncLoader, helper->_beatmapDataLoader, helper->_settingsManager, "",
                             helper->_beatmapLevelsModel, helper->_beatmapLevelsEntitlementModel, false, false,
@@ -1131,7 +1131,7 @@ namespace BeatCam::Studio {
     }
 }
 
-namespace BeatCam {
+namespace Qamera2 {
     void StudioTimeline::SetTime(float time) {
         float const fraction = length > 0 ? std::clamp(time / length, 0.0f, 1.0f) : 0.0f;
         fill->set_anchorMax(Vector2(fraction, .6f));

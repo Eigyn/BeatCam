@@ -5,7 +5,7 @@
 
 struct AAudioStreamStruct;
 
-namespace BeatCam::Microphone {
+namespace Qamera2::Microphone {
     enum class Access { NotPatched, NotAllowed, Allowed };
 
     // Main thread only, both.

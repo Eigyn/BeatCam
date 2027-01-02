@@ -14,7 +14,7 @@
 #include "System/IntPtr.hpp"
 #include "logging.hpp"
 
-namespace BeatCam::RenderBridge {
+namespace Qamera2::RenderBridge {
     namespace {
         struct Command {
             enum class Kind { Frame, End, Call } kind;

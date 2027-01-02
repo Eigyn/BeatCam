@@ -15,7 +15,7 @@
 
 using namespace UnityEngine;
 
-namespace BeatCam {
+namespace Qamera2 {
     namespace {
         // Unity's default primitive material may be stripped from the game. Kept, as finding this searches every shader.
         Shader* GlowingShader() {
@@ -79,7 +79,7 @@ namespace BeatCam {
     Material* GlowingMaterial(Color color) {
         auto shader = GlowingShader();
         if (!shader) {
-            WARNING("Shader Custom/Glowing not found; BeatCam's handles and lines may be invisible");
+            WARNING("Shader Custom/Glowing not found; Qamera2's handles and lines may be invisible");
             return nullptr;
         }
         auto material = Material::New_ctor(shader);
@@ -105,7 +105,7 @@ namespace BeatCam {
     }
 
     WorldCamGizmo::WorldCamGizmo(UnityEngine::Pose pose) {
-        auto handle = GameObject::New_ctor("BeatCam Camera Handle");
+        auto handle = GameObject::New_ctor("Qamera2 Camera Handle");
         handle->set_layer(Layer::HmdOnly);
         root = handle->get_transform().ptr();
         body[0] = AddPart(root.ptr(), Body, PrimitiveType::Cube, Vector3(0, 0, -0.10f), Vector3(0.29f, 0.18f, 0.20f),

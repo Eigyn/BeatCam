@@ -1,7 +1,7 @@
 #pragma once
 
 // Plain C++ (no il2cpp), so the tests build it too.
-namespace BeatCam {
+namespace Qamera2 {
     // A draw counts half a headset frame early, so timing jitter can't make it slip a frame.
     struct FramePacer {
         float accumulator = 0, sinceDraw = 0;

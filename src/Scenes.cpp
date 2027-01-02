@@ -4,7 +4,7 @@
 
 #include "JsonFile.hpp"
 
-namespace BeatCam {
+namespace Qamera2 {
     namespace {
         std::vector<std::string> Names(rapidjson::Value const& list) {
             std::vector<std::string> out;

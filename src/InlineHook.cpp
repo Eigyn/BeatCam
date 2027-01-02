@@ -1,6 +1,6 @@
 // beatsaber-hook 6 compiles And64InlineHook into every mod. When another mod hooked a function first, the library takes
 // the address in that mod's jump for instructions. One that reads as a load from nearby makes it read unmapped memory,
-// which crashes the game at start. So BeatCam copies such a jump as it is, and never leaves an address like that behind
+// which crashes the game at start. So Qamera2 copies such a jump as it is, and never leaves an address like that behind
 // for the other mods' copies of the library.
 #define A64HookFunction LibraryHookFunction
 #include "beatsaber-hook/shared/inline-hook/And64InlineHook.cpp"

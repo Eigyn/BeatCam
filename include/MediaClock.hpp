@@ -2,7 +2,7 @@
 
 #include <cstdint>
 
-namespace BeatCam {
+namespace Qamera2 {
     // Not thread-safe.
     struct MediaClock {
         int64_t startNs = 0;

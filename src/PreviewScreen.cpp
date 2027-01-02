@@ -24,7 +24,7 @@
 
 using namespace UnityEngine;
 
-namespace BeatCam {
+namespace Qamera2 {
     namespace {
         RectTransform* NewRect(char const* name, Transform* parent) {
             auto object = GameObject::New_ctor(name, ArrayW<System::Type*>({static_cast<System::Type*>(csTypeOf(RectTransform*))}));
@@ -56,7 +56,7 @@ namespace BeatCam {
         void StopGlow(UI::Graphic* image) { image->set_material(BSML::Helpers::GetUINoGlowMat()); }
 
         RectTransform* AddImage(Transform* parent, Texture* texture, Color color, Rect area, Rect uv) {
-            auto rect = NewRect("BeatCam Preview Image", parent);
+            auto rect = NewRect("Qamera2 Preview Image", parent);
             Anchor(rect, area);
             // A RawImage stays flat on the curved menu canvas.
             auto image = rect->get_gameObject()->AddComponent<UI::RawImage*>();
@@ -86,7 +86,7 @@ namespace BeatCam {
                 {Vector2(1, 0), Vector2(1, 1), Vector2(-t, 0), Vector2(0, 0)},
             };
             for (auto const& e : inside ? inner : outer) {
-                auto rect = NewRect("BeatCam Preview Edge", area);
+                auto rect = NewRect("Qamera2 Preview Edge", area);
                 rect->set_anchorMin(e.anchorMin);
                 rect->set_anchorMax(e.anchorMax);
                 rect->set_offsetMin(e.offsetMin);
@@ -100,7 +100,7 @@ namespace BeatCam {
 
         void AddGuides(Transform* frame, std::span<float const> guides) {
             for (float const x : guides) {
-                auto rect = NewRect("BeatCam Preview Guide", frame);
+                auto rect = NewRect("Qamera2 Preview Guide", frame);
                 rect->set_anchorMin(Vector2(x, 0));
                 rect->set_anchorMax(Vector2(x, 1));
                 rect->set_offsetMin(Vector2(-.2f, 0));
@@ -116,11 +116,11 @@ namespace BeatCam {
         constexpr int kNameChild = 4;
 
         RectTransform* AddCameraOutline(Transform* frame, Rect area, std::string const& name, bool showName) {
-            auto rect = NewRect("BeatCam Preview Camera", frame);
+            auto rect = NewRect("Qamera2 Preview Camera", frame);
             Anchor(rect, area);
             AddFrame(rect, Color(1, 1, 1, 1), true);
             // Flat text: the menu's curved text bends onto the panel, far from its outline.
-            auto labelRect = NewRect("BeatCam Preview Camera Name", rect);
+            auto labelRect = NewRect("Qamera2 Preview Camera Name", rect);
             labelRect->set_anchorMin(Vector2(0, 0));
             labelRect->set_anchorMax(Vector2(1, 1));
             labelRect->set_offsetMin(Vector2(1, 1));
@@ -138,7 +138,7 @@ namespace BeatCam {
     }
 
     PreviewScreen::PreviewScreen(Transform* parent) {
-        auto rect = NewRect("BeatCam Preview", parent);
+        auto rect = NewRect("Qamera2 Preview", parent);
         screen = rect->get_gameObject();
         if (parent) {
             Anchor(rect, Rect(0, 0, 1, 1));
@@ -204,7 +204,7 @@ namespace BeatCam {
         ClearImages();
         frameWidth = width;
         frameHeight = height;
-        auto parent = NewRect("BeatCam Preview Frame", screen->get_transform());
+        auto parent = NewRect("Qamera2 Preview Frame", screen->get_transform());
         frame = parent;
         auto aspect = parent->get_gameObject()->AddComponent<UI::AspectRatioFitter*>();
         aspect->set_aspectRatio(float(width) / height);

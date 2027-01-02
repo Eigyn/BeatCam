@@ -1,8 +1,10 @@
 #include <exception>
+#include <filesystem>
 #include <string>
 
 #include "Avatar.hpp"
 #include "BeatSaber/BeatAvatarSDK/BeatAvatarVisualController.hpp"
+#include "Config.hpp"
 #include "CullingMask.hpp"
 #include "GlobalNamespace/AudioTimeSyncController.hpp"
 #include "GlobalNamespace/BeatmapCharacteristicSO.hpp"
@@ -37,7 +39,7 @@
 static modloader::ModInfo modInfo{MOD_ID, VERSION, 0};
 
 // No hook may catch around the original call: the game's and other mods' exceptions must reach Unity, and a
-// hook that catches them aborts the game. Only BeatCam's own part is guarded.
+// hook that catches them aborts the game. Only Qamera2's own part is guarded.
 template <typename F>
 static void Guarded(char const* where, F&& f) {
     try {
@@ -52,25 +54,25 @@ static void Guarded(char const* where, F&& f) {
 MAKE_HOOK_MATCH_NO_CATCH(AudioTimeSyncController_StartSong, &GlobalNamespace::AudioTimeSyncController::StartSong, void,
                          GlobalNamespace::AudioTimeSyncController* self, float startTimeOffset) {
     AudioTimeSyncController_StartSong(self, startTimeOffset);
-    Guarded("Starting the spectator", [&] { if (!BeatCam::Studio::Active()) BeatCam::SpectatorCamera::AttachTo(self); });
+    Guarded("Starting the spectator", [&] { if (!Qamera2::Studio::Active()) Qamera2::SpectatorCamera::AttachTo(self); });
 }
 
 MAKE_HOOK_MATCH_NO_CATCH(GameplayCoreInstaller_InstallBindings, &GlobalNamespace::GameplayCoreInstaller::InstallBindings, void,
                          GlobalNamespace::GameplayCoreInstaller* self) {
-    Guarded("Closing the menu cameras", [] { BeatCam::StopMenuPreviews(); });
+    Guarded("Closing the menu cameras", [] { Qamera2::StopMenuPreviews(); });
     GameplayCoreInstaller_InstallBindings(self);
     Guarded("Reading the level", [&] {
-        BeatCam::Level::is360 = false;
+        Qamera2::Level::is360 = false;
         if (auto data = self->_sceneSetupData)
-            if (auto characteristic = data->beatmapKey.beatmapCharacteristic) BeatCam::Level::is360 = characteristic->get_containsRotationEvents();
+            if (auto characteristic = data->beatmapKey.beatmapCharacteristic) Qamera2::Level::is360 = characteristic->get_containsRotationEvents();
     });
 }
 
 MAKE_HOOK_MATCH_NO_CATCH(MainFlowCoordinator_DidActivate, &GlobalNamespace::MainFlowCoordinator::DidActivate, void,
                          GlobalNamespace::MainFlowCoordinator* self, bool firstActivation, bool addedToHierarchy, bool screenSystemEnabling) {
     MainFlowCoordinator_DidActivate(self, firstActivation, addedToHierarchy, screenSystemEnabling);
-    Guarded("Starting the avatar", [] { BeatCam::Avatar::Start(); });
-    Guarded("Starting the menu cameras", [] { BeatCam::RestoreMenuOutput(); });
+    Guarded("Starting the avatar", [] { Qamera2::Avatar::Start(); });
+    Guarded("Starting the menu cameras", [] { Qamera2::RestoreMenuOutput(); });
 }
 
 // From Camera2 Utils/GameScenes.cs (MIT): after a level the game returns to the results screen without
@@ -83,20 +85,20 @@ MAKE_HOOK_MATCH_NO_CATCH(SceneManager_Internal_ActiveSceneChanged, &UnityEngine:
         auto const name = static_cast<std::string>(next.get_name());
         if (name != "MainMenu" && name != "MenuCore" && name != "MenuViewCore" && name != "MenuViewControllers") return;
         INFO("Menu scene {} is active", name);
-        BeatCam::RestoreMenuOutputWhenReady();
+        Qamera2::RestoreMenuOutputWhenReady();
     });
 }
 
 MAKE_HOOK_MATCH_NO_CATCH(BeatAvatarVisualController_Awake, &BeatSaber::BeatAvatarSDK::BeatAvatarVisualController::Awake, void,
                          BeatSaber::BeatAvatarSDK::BeatAvatarVisualController* self) {
     BeatAvatarVisualController_Awake(self);
-    Guarded("Noticing an avatar", [&] { BeatCam::Avatar::Woke(self); });
+    Guarded("Noticing an avatar", [&] { Qamera2::Avatar::Woke(self); });
 }
 
 MAKE_HOOK_MATCH_NO_CATCH(ViewController_Activate, &HMUI::ViewController::__Activate, void, HMUI::ViewController* self,
                          bool addedToHierarchy, bool screenSystemEnabling) {
     ViewController_Activate(self, addedToHierarchy, screenSystemEnabling);
-    Guarded("Moving a screen to the UI layer", [&] { BeatCam::Settings::MoveCanvasesToUI(self); });
+    Guarded("Moving a screen to the UI layer", [&] { Qamera2::Settings::MoveCanvasesToUI(self); });
 }
 
 // Ported from Camera2 HarmonyPatches/TransparentWalls.cs (MIT).
@@ -105,9 +107,9 @@ MAKE_HOOK_MATCH_NO_CATCH(StretchableObstacle_SetAllProperties, &GlobalNamespace:
                          float manualUvOffset) {
     StretchableObstacle_SetAllProperties(self, width, height, length, color, manualUvOffset);
     Guarded("Moving a wall's layers", [&] {
-        if (!BeatCam::Level::relayerWalls || !self->_obstacleCore) return;
-        if (auto glow = self->_obstacleFakeGlow; glow && glow->get_enabled()) glow->get_gameObject()->set_layer(BeatCam::Layer::Walls);
-        self->_obstacleCore->get_gameObject()->set_layer(BeatCam::Layer::WallTextures);
+        if (!Qamera2::Level::relayerWalls || !self->_obstacleCore) return;
+        if (auto glow = self->_obstacleFakeGlow; glow && glow->get_enabled()) glow->get_gameObject()->set_layer(Qamera2::Layer::Walls);
+        self->_obstacleCore->get_gameObject()->set_layer(Qamera2::Layer::WallTextures);
     });
 }
 
@@ -143,6 +145,11 @@ MOD_EXPORT_FUNC void late_load() noexcept {
     INSTALL_HOOK(hookLogger, SceneManager_Internal_ActiveSceneChanged);
     INSTALL_HOOK(hookLogger, ViewController_Activate);
     INSTALL_HOOK(hookLogger, BeatAvatarVisualController_Awake);
-    BeatCam::Settings::Register();
-    INFO("BeatCam loaded, version {}", VERSION);
+    // Qamera2 was called BeatCam up to 0.11.2. Its folder stays, as RainzDev's BeatCam has the same name.
+    Guarded("Importing BeatCam's settings", [] {
+        std::filesystem::path const data = std::filesystem::path(Qamera2::DataDir()).parent_path();
+        Qamera2::ImportData(data.parent_path() / "BeatCam", data);
+    });
+    Qamera2::Settings::Register();
+    INFO("Qamera2 loaded, version {}", VERSION);
 }

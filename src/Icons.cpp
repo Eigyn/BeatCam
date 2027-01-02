@@ -9,7 +9,7 @@
 
 using namespace UnityEngine;
 
-namespace BeatCam::Icons {
+namespace Qamera2::Icons {
     namespace {
         constexpr int kSize = 64;
 

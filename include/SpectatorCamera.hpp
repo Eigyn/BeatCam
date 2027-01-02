@@ -14,7 +14,7 @@
 
 #include "Canvas.hpp"
 
-namespace BeatCam {
+namespace Qamera2 {
     struct SpectatorState;
     struct MenuPreviewState;
     struct CameraConfig;
@@ -51,7 +51,7 @@ namespace BeatCam {
     bool ManualRecordingActive();
 }
 
-DECLARE_CLASS_CODEGEN(BeatCam, SpectatorCamera, UnityEngine::MonoBehaviour) {
+DECLARE_CLASS_CODEGEN(Qamera2, SpectatorCamera, UnityEngine::MonoBehaviour) {
     DECLARE_INSTANCE_FIELD(GlobalNamespace::AudioTimeSyncController*, song);
     DECLARE_INSTANCE_FIELD(UnityEngine::MonoBehaviour*, audioTap);
     DECLARE_INSTANCE_METHOD(void, LateUpdate);
@@ -65,15 +65,15 @@ DECLARE_CLASS_CODEGEN(BeatCam, SpectatorCamera, UnityEngine::MonoBehaviour) {
     void Init();
     void BeginRecording();
     void EndRecording(bool immediate);
-    BeatCam::SpectatorState* state = nullptr;
+    Qamera2::SpectatorState* state = nullptr;
 };
 
 // On the game's AudioListener, on the audio thread.
-DECLARE_CLASS_CODEGEN(BeatCam, AudioTap, UnityEngine::MonoBehaviour) {
+DECLARE_CLASS_CODEGEN(Qamera2, AudioTap, UnityEngine::MonoBehaviour) {
     DECLARE_INSTANCE_METHOD(void, OnAudioFilterRead, ArrayW<float> data, int channels);
 };
 
-DECLARE_CLASS_CODEGEN(BeatCam, ManualRecorder, UnityEngine::MonoBehaviour) {
+DECLARE_CLASS_CODEGEN(Qamera2, ManualRecorder, UnityEngine::MonoBehaviour) {
     DECLARE_INSTANCE_METHOD(void, Update);
     DECLARE_INSTANCE_METHOD(void, OnApplicationPause, bool pauseStatus);
 
@@ -81,10 +81,10 @@ DECLARE_CLASS_CODEGEN(BeatCam, ManualRecorder, UnityEngine::MonoBehaviour) {
     bool resumeRecording = false;
 };
 
-DECLARE_CLASS_CODEGEN(BeatCam, MenuPreviewRunner, UnityEngine::MonoBehaviour) {
+DECLARE_CLASS_CODEGEN(Qamera2, MenuPreviewRunner, UnityEngine::MonoBehaviour) {
     DECLARE_INSTANCE_METHOD(void, LateUpdate);
     DECLARE_INSTANCE_METHOD(void, OnDestroy);
 
    public:
-    BeatCam::MenuPreviewState* state = nullptr;
+    Qamera2::MenuPreviewState* state = nullptr;
 };

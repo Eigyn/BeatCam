@@ -13,7 +13,7 @@
 #include "UnityEngine/Texture.hpp"
 #include "UnityEngine/Vector3.hpp"
 
-namespace BeatCam {
+namespace Qamera2 {
     struct PreviewLayer {
         UnityEngine::Texture* texture;
         FrameLayer rect;

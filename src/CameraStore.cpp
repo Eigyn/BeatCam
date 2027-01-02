@@ -10,7 +10,7 @@
 
 namespace fs = std::filesystem;
 
-namespace BeatCam {
+namespace Qamera2 {
     namespace {
         std::string selectedCustomScene;
 

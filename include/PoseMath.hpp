@@ -4,7 +4,7 @@
 #include <numbers>
 
 // For code that runs every frame: a Unity binding call boxes each returned vector or quaternion on the GC heap.
-namespace BeatCam::PoseMath {
+namespace Qamera2::PoseMath {
     template <typename V>
     constexpr V Add(V a, V b) { return V{a.x + b.x, a.y + b.y, a.z + b.z}; }
 

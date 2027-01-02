@@ -2,7 +2,7 @@
 
 #include "UnityEngine/Component.hpp"
 
-namespace BeatCam::Settings {
+namespace Qamera2::Settings {
     void Register();
 
     // BSML builds canvases on the default layer, where cameras with UI hidden still show them: call this after building.

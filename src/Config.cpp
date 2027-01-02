@@ -1,6 +1,7 @@
 #include "Config.hpp"
 
 #include <filesystem>
+#include <utility>
 
 #include "Canvas.hpp"
 #include "JsonFile.hpp"
@@ -8,16 +9,16 @@
 
 namespace fs = std::filesystem;
 
-namespace BeatCam {
+namespace Qamera2 {
     std::string const& DataDir() {
-        static std::string const dir = "/sdcard/ModData/com.beatgames.beatsaber/Mods/BeatCam/";
+        static std::string const dir = "/sdcard/ModData/com.beatgames.beatsaber/Mods/Qamera2/";
         return dir;
     }
 
     namespace {
-        std::string ConfigPath() { return DataDir() + "BeatCam.json"; }
+        std::string ConfigPath() { return DataDir() + "Qamera2.json"; }
 
-        // doc: as ReadConfig left it, so keys BeatCam doesn't know stay.
+        // doc: as ReadConfig left it, so keys Qamera2 doesn't know stay.
         bool SaveConfig(rapidjson::Document& doc, Config const& c) {
             if (!doc.IsObject()) return false;
             auto& a = doc.GetAllocator();
@@ -63,9 +64,9 @@ namespace BeatCam {
                 if (!ec) {
                     doc.SetObject();
                     SaveConfig(doc, c);
-                    ERROR("BeatCam.json did not parse; saved the original to {}", backup);
+                    ERROR("Qamera2.json did not parse; saved the original to {}", backup);
                 } else {
-                    ERROR("BeatCam.json did not parse and could not be moved: {}", ec.message());
+                    ERROR("Qamera2.json did not parse and could not be moved: {}", ec.message());
                 }
                 return c;
             }
@@ -92,6 +93,22 @@ namespace BeatCam {
             c.height = canvas.height;
             return c;
         }
+    }
+
+    void ImportData(fs::path const& from, fs::path const& to) {
+        std::error_code ec;
+        if (fs::exists(to, ec) || ec || !fs::exists(from, ec)) return;
+        // Renamed into place once complete, so a launch cut short never leaves half the settings.
+        fs::path const staged = to.string() + ".import";
+        fs::remove_all(staged, ec);
+        if (!ec) fs::create_directories(staged, ec);
+        std::pair<char const*, char const*> const files[]{{"BeatCam.json", "Qamera2.json"}, {"Scenes.json", "Scenes.json"},
+                                                          {"Cameras", "Cameras"}, {"MovementScripts", "MovementScripts"}};
+        for (auto const& [name, newName] : files)
+            if (!ec && fs::exists(from / name, ec)) fs::copy(from / name, staged / newName, fs::copy_options::recursive, ec);
+        if (!ec) fs::rename(staged, to, ec);
+        if (ec) ERROR("Could not copy the settings from {}: {}", from.string(), ec.message());
+        else INFO("Copied the settings from {}", from.string());
     }
 
     Config LoadConfig() {

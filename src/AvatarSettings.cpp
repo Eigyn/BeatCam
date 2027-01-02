@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-namespace BeatCam {
+namespace Qamera2 {
     float SnapAvatarScale(double scale) {
         return float(std::round(std::clamp(scale, double(kAvatarScaleMin), double(kAvatarScaleMax)) * 10) / 10);
     }

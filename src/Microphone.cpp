@@ -9,7 +9,7 @@
 #include "logging.hpp"
 #include "scotland2/shared/modloader.h"
 
-namespace BeatCam::Microphone {
+namespace Qamera2::Microphone {
     namespace {
         constexpr char const* kPermission = "android.permission.RECORD_AUDIO";
 

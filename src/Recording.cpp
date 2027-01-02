@@ -16,7 +16,7 @@
 #include "logging.hpp"
 #include "scotland2/shared/modloader.h"
 
-namespace BeatCam {
+namespace Qamera2 {
     namespace {
         constexpr int32_t kColorFormatSurface = 0x7F000789;  // MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface
         constexpr int32_t kAacProfileLc = 2;

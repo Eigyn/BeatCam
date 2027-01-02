@@ -8,7 +8,7 @@
 #include "Canvas.hpp"
 
 // Plain C++ (no il2cpp), so the tests build it too.
-namespace BeatCam {
+namespace Qamera2 {
     class AreaHistory {
        public:
         struct Edit {

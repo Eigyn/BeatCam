@@ -52,34 +52,34 @@
 #include "custom-types/shared/delegate.hpp"
 #include "logging.hpp"
 
-namespace BeatCam::Settings {
+namespace Qamera2::Settings {
     struct Menu;
 }
 
-DECLARE_CLASS_CODEGEN(BeatCam, SettingsView, HMUI::ViewController) {
+DECLARE_CLASS_CODEGEN(Qamera2, SettingsView, HMUI::ViewController) {
     DECLARE_OVERRIDE_METHOD_MATCH(void, OnDestroy, &HMUI::ViewController::OnDestroy);
     DECLARE_INSTANCE_METHOD(void, LateUpdate);
 
    public:
-    BeatCam::Settings::Menu* menu = nullptr;
+    Qamera2::Settings::Menu* menu = nullptr;
 };
 
-DECLARE_CLASS_CODEGEN(BeatCam, SettingsFlow, HMUI::FlowCoordinator) {
+DECLARE_CLASS_CODEGEN(Qamera2, SettingsFlow, HMUI::FlowCoordinator) {
     DECLARE_OVERRIDE_METHOD_MATCH(void, DidActivate, &HMUI::FlowCoordinator::DidActivate,
                                   bool firstActivation, bool addedToHierarchy, bool screenSystemEnabling);
     DECLARE_OVERRIDE_METHOD_MATCH(void, DidDeactivate, &HMUI::FlowCoordinator::DidDeactivate,
                                   bool removedFromHierarchy, bool screenSystemDisabling);
     DECLARE_OVERRIDE_METHOD_MATCH(void, BackButtonWasPressed, &HMUI::FlowCoordinator::BackButtonWasPressed,
                                   HMUI::ViewController* topViewController);
-    DECLARE_INSTANCE_FIELD(BeatCam::SettingsView*, view);
+    DECLARE_INSTANCE_FIELD(Qamera2::SettingsView*, view);
 };
 
-DEFINE_TYPE(BeatCam, SettingsView);
-DEFINE_TYPE(BeatCam, SettingsFlow);
+DEFINE_TYPE(Qamera2, SettingsView);
+DEFINE_TYPE(Qamera2, SettingsFlow);
 
 using namespace UnityEngine;
 
-namespace BeatCam::Settings {
+namespace Qamera2::Settings {
     using namespace Ui;
     using CanvasLayout::PreviewMode;
 
@@ -90,12 +90,12 @@ namespace BeatCam::Settings {
         enum class RecordingTab { Video, Audio, Preview };
 
         constexpr std::string_view kPageTabs = R"BSML(
-            <tab-selector tab-tag='beatcam-page'/>
-            <tab tags='beatcam-page' tab-name='Cameras'/>
-            <tab tags='beatcam-page' tab-name='Scenes'/>
-            <tab tags='beatcam-page' tab-name='Canvas'/>
-            <tab tags='beatcam-page' tab-name='Recording'/>
-            <tab tags='beatcam-page' tab-name='Movement Scripts'/>
+            <tab-selector tab-tag='qamera2-page'/>
+            <tab tags='qamera2-page' tab-name='Cameras'/>
+            <tab tags='qamera2-page' tab-name='Scenes'/>
+            <tab tags='qamera2-page' tab-name='Canvas'/>
+            <tab tags='qamera2-page' tab-name='Recording'/>
+            <tab tags='qamera2-page' tab-name='Movement Scripts'/>
         )BSML";
 
         std::vector<std::string_view> SubTabs(Page page, bool displayRevealed) {
@@ -282,7 +282,7 @@ namespace BeatCam::Settings {
 
         void ShowTitle() {
             auto camera = CurrentCamera();
-            if (flow) flow->SetTitle(camera ? "BeatCam - " + camera->name : "BeatCam", HMUI::ViewController::AnimationType::None);
+            if (flow) flow->SetTitle(camera ? "Qamera2 - " + camera->name : "Qamera2", HMUI::ViewController::AnimationType::None);
         }
 
         bool RefreshDisplay() {
@@ -724,7 +724,7 @@ namespace BeatCam::Settings {
             layerText = Label(root, "", 3.6f, .79f, .06f, .89f, .20f);
             ShowLayer();
 
-            Label(root, "BeatCam v" VERSION " by Eigyn", 3, .02f, -.10f, .66f, -.01f)->set_color(Color(1, 1, 1, .5f));
+            Label(root, "Qamera2 v" VERSION " by Eigyn", 3, .02f, -.10f, .66f, -.01f)->set_color(Color(1, 1, 1, .5f));
             MoveCanvasesToUI(cameraListView.ptr());
         }
 
@@ -763,7 +763,7 @@ namespace BeatCam::Settings {
             if (AvatarMenu::Open(flow.ptr(), [this, owner = flow](Transform* screen) -> GameObject* {
                     return owner ? OpenPreview(screen) : nullptr;
                 })) return;
-            Report("Avatar Settings could not open. See BeatCam.log.");
+            Report("Avatar Settings could not open. See Qamera2.log.");
             rebuildPreview = true;
         }
 
@@ -1024,7 +1024,7 @@ namespace BeatCam::Settings {
             for (auto const& size : CanvasLayout::kSizes) names.emplace_back(size.name);
             auto const current = size_t(std::ranges::find(CanvasLayout::kSizes, config.height, &CanvasLayout::Size::height) - CanvasLayout::kSizes.begin());
             Choice(rows->get_transform(), "Resolution",
-                   "The 16:9 screen BeatCam's cameras are laid out on. BeatCam's videos and the headset's recorder and streams "
+                   "The 16:9 screen Qamera2's cameras are laid out on. Qamera2's videos and the headset's recorder and streams "
                    "show it. Camera positions and sizes keep their place at every resolution. Higher is sharper but costs more performance.",
                    std::move(names), current, [this](size_t i) {
                 if (i >= CanvasLayout::kSizes.size()) return;
@@ -1037,7 +1037,7 @@ namespace BeatCam::Settings {
             auto const rate = size_t(std::ranges::find(rates, config.fps) - rates.begin());
             if (rate == rates.size()) frameRates.push_back(std::to_string(config.fps) + " FPS");
             Choice(rows->get_transform(), "Frame rate",
-                   "How often the cameras draw, for BeatCam's videos and the headset's recorder and streams. 60 is smoother "
+                   "How often the cameras draw, for Qamera2's videos and the headset's recorder and streams. 60 is smoother "
                    "but costs more performance.",
                    std::move(frameRates), rate, [this, rates](size_t i) {
                 if (i < rates.size()) ChangeOutput([fps = rates[i]](Config& c) { c.fps = fps; }, true);
@@ -1057,7 +1057,7 @@ namespace BeatCam::Settings {
                 RowText(rows, "Portrait shows about a third of the canvas, so 1440p looks sharpest.");
             auto reset = BSML::Lite::CreateUIButton(rows, "Reset all settings to default", [this] { ResetAll(); });
             reset->GetComponent<UI::LayoutElement*>()->set_preferredWidth(56);
-            Hint(reset, "Every BeatCam setting back to a fresh install: one Main camera, the default scenes and recording "
+            Hint(reset, "Every Qamera2 setting back to a fresh install: one Main camera, the default scenes and recording "
                         "settings. Movement scripts stay.");
         }
 
@@ -1069,7 +1069,7 @@ namespace BeatCam::Settings {
                 selected.clear();
                 history = {};
                 RefreshAll();
-                Report(ok ? "All settings were reset to default." : "Some settings could not be reset. See BeatCam.log.");
+                Report(ok ? "All settings were reset to default." : "Some settings could not be reset. See Qamera2.log.");
                 return true;
             });
         }
@@ -1084,7 +1084,7 @@ namespace BeatCam::Settings {
                         StopManualRecording();
                         Report("Recording stopped; the video is being saved.");
                     } else {
-                        Report("The recording had already stopped. See BeatCam.log.");
+                        Report("The recording had already stopped. See Qamera2.log.");
                     }
                 } else if (CamerasFor(setup, {SceneType::Menu}).empty()) {
                     Report("No camera is in the Menu scene, so there is nothing to record.");
@@ -1096,7 +1096,7 @@ namespace BeatCam::Settings {
             });
             record->get_gameObject()->AddComponent<UI::LayoutElement*>()->set_preferredHeight(8);
             Hint(record, recording ? "Finish and save the video."
-                                   : "Record BeatCam's view from now on, in menus and songs, until you press Stop Recording.");
+                                   : "Record Qamera2's view from now on, in menus and songs, until you press Stop Recording.");
             if (config.portrait) RowText(rows, "Portrait mode is on, will record in portrait.");
             switch (RecordingTab(subTab[int(Page::Recording)])) {
                 case RecordingTab::Video: {
@@ -1121,7 +1121,7 @@ namespace BeatCam::Settings {
                         if (value && Microphone::GetAccess() == Microphone::Access::NotAllowed) Microphone::RequestAccess();
                         ChangeOutput([=](Config& c) { c.microphone = value; }, true);
                     });
-                    Hint(microphone, "Mix your voice into BeatCam's videos. The Quest recorder and streaming apps record your microphone on their own.");
+                    Hint(microphone, "Mix your voice into Qamera2's videos. The Quest recorder and streaming apps record your microphone on their own.");
                     Hint(BSML::Lite::CreateSliderSetting(rows, "Microphone volume (%)", 10, float(config.microphoneVolume), 0, 400, .5f, [this](float value) {
                         DragVolume(&Config::microphoneVolume, value);
                     }), "How loud your voice is in the video. The headset mic is quiet, so over 100% boosts it.");
@@ -1147,7 +1147,7 @@ namespace BeatCam::Settings {
             auto enter = BSML::Lite::CreateUIButton(rows, "Enter Movement Script Studio", "PlayButton", [this] {
                 StopMoving();
                 if (!Studio::Enter(flow.ptr(), [this, owner = flow] { if (owner) RefreshAll(); }))
-                    Report("The studio could not open. See BeatCam.log.");
+                    Report("The studio could not open. See Qamera2.log.");
             });
             auto layout = enter->GetComponent<UI::LayoutElement*>();
             if (!layout) layout = enter->get_gameObject()->AddComponent<UI::LayoutElement*>();
@@ -1215,11 +1215,11 @@ namespace BeatCam::Settings {
     }
 
     void Register() {
-        BSML::Register::RegisterMainMenuFlowCoordinator("BeatCam", "Third-person camera recording", csTypeOf(SettingsFlow*));
+        BSML::Register::RegisterMainMenuFlowCoordinator("Qamera2", "Third-person camera recording", csTypeOf(SettingsFlow*));
     }
 }
 
-namespace BeatCam {
+namespace Qamera2 {
     void SettingsView::LateUpdate() {
         if (!menu || !menu->active) return;
         try {
@@ -1231,8 +1231,8 @@ namespace BeatCam {
             if (menu->rebuild) menu->Build();
             menu->UpdateEditor();
         } catch (std::exception const& error) {
-            ERROR("Could not build the BeatCam settings: {}", error.what());
-            menu->Report("BeatCam settings could not be displayed.");
+            ERROR("Could not build the Qamera2 settings: {}", error.what());
+            menu->Report("Qamera2 settings could not be displayed.");
         }
     }
 
@@ -1249,7 +1249,7 @@ namespace BeatCam {
     void SettingsFlow::DidActivate(bool firstActivation, bool, bool) {
         if (firstActivation) {
             set_showBackButton(true);
-            SetTitle("BeatCam", HMUI::ViewController::AnimationType::In);
+            SetTitle("Qamera2", HMUI::ViewController::AnimationType::In);
             view = BSML::Helpers::CreateViewController<SettingsView*>();
             auto cameraList = BSML::Helpers::CreateViewController();
             auto preview = BSML::Helpers::CreateViewController();

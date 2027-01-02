@@ -2,7 +2,7 @@
 
 #include "UnityEngine/Sprite.hpp"
 
-namespace BeatCam::Icons {
+namespace Qamera2::Icons {
     UnityEngine::Sprite* Magnifier(bool magnified);
     UnityEngine::Sprite* Undo();
     UnityEngine::Sprite* Redo();

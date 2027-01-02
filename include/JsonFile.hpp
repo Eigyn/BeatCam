@@ -10,7 +10,7 @@
 #include "beatsaber-hook/shared/rapidjson/include/rapidjson/prettywriter.h"
 #include "beatsaber-hook/shared/rapidjson/include/rapidjson/stringbuffer.h"
 
-namespace BeatCam::JsonFile {
+namespace Qamera2::JsonFile {
     std::optional<std::string> Read(std::filesystem::path const& path);
     bool Write(std::filesystem::path const& path, std::string const& text);
     bool Write(std::filesystem::path const& path, rapidjson::Document const& document);

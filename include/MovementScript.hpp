@@ -8,7 +8,7 @@
 #include <vector>
 
 // Plain C++ (no il2cpp), so the tests build it too.
-namespace BeatCam {
+namespace Qamera2 {
     // Ported from Camera2 Configuration/MovementScript.cs (MIT).
     struct MovementFrame {
         float position[3] = {0, 0, 0};

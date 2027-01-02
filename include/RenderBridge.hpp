@@ -5,7 +5,7 @@
 #include <memory>
 #include <vector>
 
-namespace BeatCam {
+namespace Qamera2 {
     class Recording;
 
     // In pixels from the bottom left; may reach past the frame edges.

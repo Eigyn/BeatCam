@@ -19,11 +19,11 @@
 #include "bsml/shared/Helpers/utilities.hpp"
 #include "custom-types/shared/delegate.hpp"
 
-DEFINE_TYPE(BeatCam, PreviewSurface);
+DEFINE_TYPE(Qamera2, PreviewSurface);
 
 using namespace UnityEngine;
 
-namespace BeatCam {
+namespace Qamera2 {
     namespace {
         constexpr float kButton = 7, kGap = 2, kReach = 4.5f;
         constexpr float kSide = kGap + kButton + 1, kTop = 2;
@@ -71,7 +71,7 @@ namespace BeatCam {
     PreviewEditor::PreviewEditor(Actions const& actions) {
         auto floating = BSML::Lite::CreateFloatingScreen(Vector2(1, 1), Vector3(0, 0, 0), Vector3(0, 0, 0), 0, false, false);
         auto object = floating->get_gameObject();
-        object->set_name("BeatCam Preview Editor");
+        object->set_name("Qamera2 Preview Editor");
         screen = object->GetComponent<RectTransform*>();
 
         auto image = BSML::Lite::CreateImage(screen.ptr(), BSML::Utilities::ImageResources::GetWhitePixel());

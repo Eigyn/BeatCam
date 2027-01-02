@@ -4,7 +4,7 @@
 
 #include "HMUI/FlowCoordinator.hpp"
 
-namespace BeatCam::Studio {
+namespace Qamera2::Studio {
     bool Enter(HMUI::FlowCoordinator* parent, std::function<void()> onExit);
     bool Active();
 }

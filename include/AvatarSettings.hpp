@@ -6,7 +6,7 @@
 #include "JsonFile.hpp"
 
 // Plain C++ (no il2cpp), so the tests build it too.
-namespace BeatCam {
+namespace Qamera2 {
     enum class AvatarContext { Menus, Gameplay, MenusAndGameplay };
     enum class AvatarGlasses { None, Glasses, Sunglasses };
     enum class AvatarFacialHair { None, Beard, Moustache1, Moustache2 };

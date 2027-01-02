@@ -19,27 +19,27 @@
 #include "custom-types/shared/macros.hpp"
 #include "logging.hpp"
 
-DECLARE_CLASS_CODEGEN(BeatCam, AvatarView, HMUI::ViewController) {
+DECLARE_CLASS_CODEGEN(Qamera2, AvatarView, HMUI::ViewController) {
     DECLARE_INSTANCE_METHOD(void, LateUpdate);
 };
 
-DECLARE_CLASS_CODEGEN(BeatCam, AvatarFlow, HMUI::FlowCoordinator) {
+DECLARE_CLASS_CODEGEN(Qamera2, AvatarFlow, HMUI::FlowCoordinator) {
     DECLARE_OVERRIDE_METHOD_MATCH(void, DidActivate, &HMUI::FlowCoordinator::DidActivate, bool firstActivation, bool addedToHierarchy,
                                   bool screenSystemEnabling);
     DECLARE_OVERRIDE_METHOD_MATCH(void, DidDeactivate, &HMUI::FlowCoordinator::DidDeactivate, bool removedFromHierarchy,
                                   bool screenSystemDisabling);
     DECLARE_OVERRIDE_METHOD_MATCH(void, BackButtonWasPressed, &HMUI::FlowCoordinator::BackButtonWasPressed,
                                   HMUI::ViewController* topViewController);
-    DECLARE_INSTANCE_FIELD(BeatCam::AvatarView*, view);
+    DECLARE_INSTANCE_FIELD(Qamera2::AvatarView*, view);
     DECLARE_INSTANCE_FIELD(HMUI::ViewController*, left);
 };
 
-DEFINE_TYPE(BeatCam, AvatarView);
-DEFINE_TYPE(BeatCam, AvatarFlow);
+DEFINE_TYPE(Qamera2, AvatarView);
+DEFINE_TYPE(Qamera2, AvatarFlow);
 
 using namespace UnityEngine;
 
-namespace BeatCam::AvatarMenu {
+namespace Qamera2::AvatarMenu {
     using namespace Ui;
 
     namespace {
@@ -175,7 +175,7 @@ namespace BeatCam::AvatarMenu {
     }
 }
 
-namespace BeatCam {
+namespace Qamera2 {
     void AvatarView::LateUpdate() {
         using namespace AvatarMenu;
         if (!active) return;

@@ -3,7 +3,7 @@
 #include "CameraConfig.hpp"
 
 // Plain C++ (no il2cpp), so the tests build it too.
-namespace BeatCam {
+namespace Qamera2 {
     // Ported from Camera2 Utils/VisibilityMasks.cs (MIT).
     namespace Layer {
         constexpr int ThirdPerson = 3, Floor = 4, UI = 5, FirstPerson = 6, Notes = 8, Debris = 9, Avatar = 10, Walls = 11,

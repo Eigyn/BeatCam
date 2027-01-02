@@ -50,7 +50,7 @@ namespace AudioChecks {
     struct Recording {
         struct { int sampleRate = 48000; bool gameAudio = true; } settings;
         std::mutex clockMutex, audioMutex, microphoneMutex;
-        BeatCam::MediaClock clock;
+        Qamera2::MediaClock clock;
         std::atomic<bool> acceptAudio = true, paused = false, clockStarted = false, audioSeen = false;
         std::atomic<int64_t> audioStartUs = 0;
         int64_t audioFramesPushed = 0, audioFramesQueued = 0, gapFloor = INT64_MAX, gapWindowUs = 0, elapsedNs = 1000;
@@ -154,7 +154,7 @@ namespace AudioChecks {
     }
 }
 
-namespace BeatCam { struct FrameLayer { uint32_t texture; int x, y, width, height; bool linear = false; }; }
+namespace Qamera2 { struct FrameLayer { uint32_t texture; int x, y, width, height; bool linear = false; }; }
 #define MAKE_HOOK_NO_CATCH(name,address,retval,...) retval Hooked##name(__VA_ARGS__)
 @XR_TYPES@
 @XR_STATE@
@@ -235,15 +235,34 @@ namespace BeatCam { struct FrameLayer { uint32_t texture; int x, y, width, heigh
 
 @STORE@
 @JSON@
-namespace BeatCam {
+namespace Qamera2 {
     std::string const& DataDir() {
-        static std::string directory = "/data/local/tmp/beatcam-regression-" + std::to_string(getpid()) + "-" +
+        static std::string directory = "/data/local/tmp/qamera2-regression-" + std::to_string(getpid()) + "-" +
                                        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "/";
         return directory;
     }
+@IMPORT@
+}
+void ImportChecks() {
+    using namespace Qamera2;
+    std::filesystem::path const root = std::filesystem::path(DataDir()) / "import", from = root / "BeatCam", to = root / "Qamera2";
+    ImportData(from, to);
+    assert(!std::filesystem::exists(to));
+    std::filesystem::create_directories(from / "Cameras");
+    std::filesystem::create_directories(from / "Recordings");
+    std::filesystem::create_directories(root / "Qamera2.import/Cameras/Half");
+    assert(JsonFile::Write(from / "BeatCam.json", std::string("old")) && JsonFile::Write(from / "Cameras/Main.json", std::string("main")));
+    ImportData(from, to);
+    assert(*JsonFile::Read(to / "Qamera2.json") == "old" && *JsonFile::Read(to / "Cameras/Main.json") == "main");
+    assert(!std::filesystem::exists(to / "Cameras/Half") && !std::filesystem::exists(to / "Recordings"));
+    assert(std::filesystem::exists(from / "BeatCam.json") && !std::filesystem::exists(root / "Qamera2.import"));
+    assert(JsonFile::Write(from / "BeatCam.json", std::string("newer")));
+    ImportData(from, to);
+    assert(*JsonFile::Read(to / "Qamera2.json") == "old");
+    puts("PASS: BeatCam settings are copied once, restart after a partial copy and never replace newer ones");
 }
 void StoreChecks() {
-    using namespace BeatCam;
+    using namespace Qamera2;
     std::filesystem::path root(DataDir());
     std::filesystem::create_directories(root / "Cameras");
     std::filesystem::create_directories(root / "MovementScripts");
@@ -267,7 +286,7 @@ namespace modloader {
     std::vector<Mod> get_loaded() { return {{nullptr}, {reinterpret_cast<void*>(1)}, {reinterpret_cast<void*>(2)}}; }
 }
 namespace StudioChecks {
-    using namespace BeatCam;
+    using namespace Qamera2;
     struct Vec { float x, y, z; };
     struct Pose { Vec position; float rotation; Pose(Vec p, float r) : position(p), rotation(r) {} };
     struct Vector3 : Vec {
@@ -332,7 +351,8 @@ void Hint(int*, std::string const&) {}
 @CHOICE@
 int main() {
     AudioChecks::Run();
-    BeatCam::XrCapture::RunChecks();
+    Qamera2::XrCapture::RunChecks();
+    ImportChecks();
     StoreChecks();
     StudioChecks::Run();
     size_t picked = 99;

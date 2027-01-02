@@ -8,7 +8,7 @@
 #include "JsonFile.hpp"
 #include "beatsaber-hook/shared/rapidjson/include/rapidjson/document.h"
 
-namespace BeatCam {
+namespace Qamera2 {
     namespace {
         using Value = rapidjson::Value;
 

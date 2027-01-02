@@ -1,5 +1,5 @@
 @echo off
-rem Builds BeatCam and packages it as BeatCam.qmod in this folder, through the "qmod" script in
+rem Builds Qamera2 and packages it as Qamera2.qmod in this folder, through the "qmod" script in
 rem qpm.json. The library is also left in build\, and an unstripped copy in build\debug.
 rem   build.cmd          build what changed
 rem   build.cmd -clean   delete the build folder first
@@ -10,7 +10,7 @@ qpm s qmod
 set "CODE=%ERRORLEVEL%"
 echo.
 if "%CODE%"=="0" (
-    echo Build finished: %~dp0BeatCam.qmod
+    echo Build finished: %~dp0Qamera2.qmod
 ) else (
     echo Build failed with exit code %CODE%.
 )

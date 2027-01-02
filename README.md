@@ -1,8 +1,8 @@
-# BeatCam
+# Qamera2
 
 Its literally Camera2, but for standalone.
 
-Mod works by hooking `xrEndFrame` from the games OpenXR instance, and then draws its own OpenXR in layers with its own frame lowest (what streaming tools will see), a larger black frame in the middle (so that you cant see it if your game decides to freeze), and finally the normal game at the top which is what you see normally while playing. The black frame and the games frame are both marked hidden from capture by BeatCam so that streaming/recording tools dont see them.
+Mod works by hooking `xrEndFrame` from the games OpenXR instance, and then draws its own OpenXR in layers with its own frame lowest (what streaming tools will see), a larger black frame in the middle (so that you cant see it if your game decides to freeze), and finally the normal game at the top which is what you see normally while playing. The black frame and the games frame are both marked hidden from capture by Qamera2 so that streaming/recording tools dont see them.
 
 **Created and ported with AI (Claude, Codex), but designed and tested in game by me.**
 
@@ -10,7 +10,7 @@ I didnt want to straight up copy Camera2 entirely because thats lame, allthough 
 
 *You have no idea how long it took me to get this mostly bug free...*
 
-### THIS IS NOT THE SAME [BEATCAM](https://github.com/RainzDev/BeatCam) BY `RAINZDEV`! Please go check their mod out! This mod works entirely different from theirs, and is also a little older.
+### THIS MOD USED TO BE CALLED BEATCAM. IT IS NOT THE SAME [BEATCAM](https://github.com/RainzDev/BeatCam) BY `RAINZDEV`! Please go check their mod out! This mod works entirely different from theirs, and is also a little older.
 
 ## Goodies
 

@@ -32,7 +32,7 @@
 #include "bsml/shared/BSML/Components/ExternalComponents.hpp"
 #include "bsml/shared/BSML/Components/ScrollView.hpp"
 
-namespace BeatCam::Ui {
+namespace Qamera2::Ui {
     inline void Place(UnityEngine::RectTransform* rect, float x0, float y0, float x1, float y1) {
         rect->set_anchorMin(UnityEngine::Vector2(x0, y0));
         rect->set_anchorMax(UnityEngine::Vector2(x1, y1));
@@ -42,7 +42,7 @@ namespace BeatCam::Ui {
 
     inline UnityEngine::RectTransform* Panel(UnityEngine::Transform* parent, float x0, float y0, float x1, float y1) {
         auto go = UnityEngine::GameObject::New_ctor(
-            "BeatCam Panel", ArrayW<System::Type*>({static_cast<System::Type*>(csTypeOf(UnityEngine::RectTransform*))}));
+            "Qamera2 Panel", ArrayW<System::Type*>({static_cast<System::Type*>(csTypeOf(UnityEngine::RectTransform*))}));
         auto rect = go->GetComponent<UnityEngine::RectTransform*>();
         rect->SetParent(parent, false);
         Place(rect, x0, y0, x1, y1);

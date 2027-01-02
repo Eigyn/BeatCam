@@ -151,7 +151,7 @@ namespace {
     } xr;
 }
 
-namespace BeatCam::XrCapture {
+namespace Qamera2::XrCapture {
     namespace {
         // Measured in Quest 3 recordings, as tangents: the recorder looks straight ahead, 0.839 to each side and
         // centered 0.105 below. A Quest 3S's recorder and streams have the same size, centered straight ahead.
@@ -315,7 +315,7 @@ namespace BeatCam::XrCapture {
         {
             std::lock_guard lock(mutex);
             if (pending.held && std::chrono::steady_clock::now() - pending.heldSince > kHoldLimit) {
-                INFO("Capture: no BeatCam cameras took over; showing the game again");
+                INFO("Capture: no Qamera2 cameras took over; showing the game again");
                 pending.active = pending.held = false;
             }
             active = pending.active && !out.failed;
@@ -374,7 +374,7 @@ namespace BeatCam::XrCapture {
             out.saved[i] = {layer->next, layer->layerFlags};
             out.secure[i] = {kTypeSecureContent, layer->next, kSecureContentExclude};
             layer->next = &out.secure[i];
-            // The headset must not see BeatCam through the game's bottom layer.
+            // The headset must not see Qamera2 through the game's bottom layer.
             if (i == 0) layer->layerFlags &= ~kBlendSourceAlpha;
             out.submit.push_back(layer);
         }
@@ -390,7 +390,7 @@ namespace BeatCam::XrCapture {
             layer->layerFlags = out.saved[i].second;
         }
         if (result < 0) {
-            ERROR("Capture: the runtime refused the frame with BeatCam's layer ({}); capture shows the game again", result);
+            ERROR("Capture: the runtime refused the frame with Qamera2's layer ({}); capture shows the game again", result);
             out.failed = true;
         }
         return result;
@@ -515,7 +515,7 @@ namespace BeatCam::XrCapture {
         if (!installRequested.exchange(true)) {
             auto const model = static_cast<std::string>(UnityEngine::SystemInfo::get_deviceModel());
             if (model.find("Quest 3S") != std::string::npos) recorderCenterY = 0;
-            INFO("Capture: placing BeatCam's frame for {} ({:.3f} below straight ahead)", model, -recorderCenterY.load());
+            INFO("Capture: placing Qamera2's frame for {} ({:.3f} below straight ahead)", model, -recorderCenterY.load());
             RenderBridge::QueueCall([] { installFailed = !TryInstall(); });
         }
         // The runtime blocks it only once it has seen a frame with our layers, so this keeps checking.

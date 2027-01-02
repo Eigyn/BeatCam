@@ -1,12 +1,13 @@
 #pragma once
 
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
 
 #include "AvatarSettings.hpp"
 
-namespace BeatCam {
+namespace Qamera2 {
     enum class PreviewVisibility { Hidden, Menus, MenusAndSongs };
 
     struct Config {
@@ -28,6 +29,8 @@ namespace BeatCam {
     };
 
     std::string const& DataDir();
+    // Copies another data folder's settings, unless the new folder is there already.
+    void ImportData(std::filesystem::path const& from, std::filesystem::path const& to);
     Config LoadConfig();
     std::optional<Config> UpdateConfig(std::function<void(Config&)> const& change);
     bool ResetConfig();
