@@ -304,19 +304,21 @@ namespace BeatCam {
             return {.5f - half, .5f + half};
         }
 
-        uint32_t NativeName(RenderTexture* texture) {
-            return uint32_t(reinterpret_cast<uintptr_t>(static_cast<void*>(texture->GetNativeTexturePtr().m_value)));
+        // Call after every Create: the texture's alpha is the game's glow, which a preview would draw as black.
+        uint32_t OpaqueName(RenderTexture* texture) {
+            auto const name = uint32_t(reinterpret_cast<uintptr_t>(static_cast<void*>(texture->GetNativeTexturePtr().m_value)));
+            RenderBridge::QueueIgnoreAlpha(name);
+            return name;
         }
 
         std::pair<RenderTexture*, FrameLayer> CreateTexture(FrameLayer rect, bool capture) {
-            // No alpha channel: the game writes glow into camera alpha, which a preview would draw as black.
-            auto const format = SystemInfo::SupportsRenderTextureFormat(RenderTextureFormat::RGB111110Float) ?
-                                RenderTextureFormat::RGB111110Float : RenderTextureFormat::RGB565;
-            auto rt = RenderTexture::New_ctor(rect.width, rect.height, 24, format);
+            // The game's bloom reads glow from alpha. In a format without alpha every pixel glows, and the picture is white.
+            auto rt = RenderTexture::New_ctor(rect.width, rect.height, 24, RenderTextureFormat::ARGB32);
             rt->set_antiAliasing(1);  // an MSAA target has no single texture for the encoder to sample
             rt->set_useMipMap(false);
             rt->Create();
-            if (capture) rect.texture = NativeName(rt);
+            auto const name = OpaqueName(rt);
+            if (capture) rect.texture = name;
             rect.linear = QualitySettings::get_activeColorSpace() == ColorSpace::Linear;
             return {rt, rect};
         }
@@ -469,7 +471,8 @@ namespace BeatCam {
         void RenderView(View& v) {
             if (!v.texture->IsCreated()) {
                 v.texture->Create();
-                if (v.layer.texture) v.layer.texture = NativeName(v.texture.ptr());
+                auto const name = OpaqueName(v.texture.ptr());
+                if (v.layer.texture) v.layer.texture = name;
             }
             Avatar::ShowTo(v.config.type == CameraType::FirstPerson ? AvatarViewer::FirstPerson : AvatarViewer::Positionable);
             if (v.config.visible.excludeAvatars) Avatar::HideAll();

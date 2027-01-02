@@ -51,11 +51,16 @@ namespace BeatCam {
                              Rect((x0 - r.x) / r.width, (y0 - r.y) / r.height, (x1 - x0) / r.width, (y1 - y0) / r.height)};
         }
 
+        // The default material writes alpha, which the game's bloom turns into a white glow in the headset.
+        // This one squares the color's alpha.
+        void StopGlow(UI::Graphic* image) { image->set_material(BSML::Helpers::GetUINoGlowMat()); }
+
         RectTransform* AddImage(Transform* parent, Texture* texture, Color color, Rect area, Rect uv) {
             auto rect = NewRect("BeatCam Preview Image", parent);
             Anchor(rect, area);
-            // The default RawImage material keeps the preview flat on the menu canvas.
+            // A RawImage stays flat on the curved menu canvas.
             auto image = rect->get_gameObject()->AddComponent<UI::RawImage*>();
+            StopGlow(image);
             image->set_texture(texture);
             image->set_color(color);
             image->set_uvRect(uv);
@@ -63,7 +68,7 @@ namespace BeatCam {
             return rect;
         }
 
-        void AddFrame(Transform* area, Color color = Color(1, 1, 1, .5f), bool inside = false) {
+        void AddFrame(Transform* area, Color color = Color(1, 1, 1, .7f), bool inside = false) {
             constexpr float t = .4f;
             struct Edge {
                 Vector2 anchorMin, anchorMax, offsetMin, offsetMax;
@@ -87,6 +92,7 @@ namespace BeatCam {
                 rect->set_offsetMin(e.offsetMin);
                 rect->set_offsetMax(e.offsetMax);
                 auto image = rect->get_gameObject()->AddComponent<UI::Image*>();
+                StopGlow(image);
                 image->set_color(color);
                 image->set_raycastTarget(false);
             }
@@ -100,7 +106,8 @@ namespace BeatCam {
                 rect->set_offsetMin(Vector2(-.2f, 0));
                 rect->set_offsetMax(Vector2(.2f, 0));
                 auto image = rect->get_gameObject()->AddComponent<UI::Image*>();
-                image->set_color(Color(1, .8f, 0, .9f));
+                StopGlow(image);
+                image->set_color(Color(1, .8f, 0, .95f));
                 image->set_raycastTarget(false);
             }
         }
@@ -251,7 +258,7 @@ namespace BeatCam {
     void PreviewScreen::PaintOutlines() {
         for (auto const& [name, placed] : named) {
             if (!placed.outline) continue;
-            Color const color = name == highlighted ? Color(0, .75f, 1, 1) : Color(1, 1, 1, .6f);
+            Color const color = name == highlighted ? Color(0, .75f, 1, 1) : Color(1, 1, 1, .77f);
             bool lit[kNameChild + 1]{};
             if (grip && name == gripped) {
                 bool const whole = grip->x == 0 && grip->y == 0;

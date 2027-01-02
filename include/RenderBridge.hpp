@@ -21,6 +21,8 @@ namespace BeatCam {
         void QueueFrame(std::shared_ptr<Recording> const& recording, std::vector<FrameLayer> layers, int64_t ptsNs);
         void QueueEnd(std::shared_ptr<Recording> const& recording);
         void QueueCall(std::function<void()> call);
+        // Everything that samples the texture reads it as opaque. Cameras still write their alpha to it.
+        void QueueIgnoreAlpha(uint32_t texture);
         // Render thread only, in a QueueCall. target: a GL texture of Unity's share group.
         bool DrawLayers(uint32_t target, std::vector<FrameLayer> const& layers);
     }
